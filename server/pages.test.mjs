@@ -129,12 +129,26 @@ test('Overijssel compares four selected parks for the first weekend with matchin
     weekend('2026-11-13', '2026-11-16', (310 + index * 10) * 100, 0),
   ] }));
   const allParks = new Map(parks.map((park) => [park.code, park]));
-  const page = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' }).find(({ path }) => path === '/regio/overijssel');
+  const pages = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' });
+  const page = pages.find(({ path }) => path === '/regio/overijssel');
   const comparison = page.body.match(/<section aria-labelledby="vergelijk-overijssel"[\s\S]*?<\/section>/)[0];
   assert.match(comparison, /vr 13 nov – ma 16 nov.*2 personen, inclusief verplichte toeslagen/);
   assert.match(comparison, /Twente[\s\S]*Olde Kottink[\s\S]*€ 310[\s\S]*Twente en Salland[\s\S]*href="\/park\/recreatiepark-de-tolplas"[^>]*>Roompot Recreatiepark De Tolplas<\/a>[\s\S]*Hoge Hexel[\s\S]*€ 320/);
   assert.match(comparison, /Weerribben-Wieden[\s\S]*Waterstaete Ossenzijl[\s\S]*€ 330[\s\S]*Sallandse Heuvelrug[\s\S]*Twenhaarsveld[\s\S]*€ 340/);
   assert.ok(page.body.indexOf('id="vergelijk-overijssel"') < page.body.indexOf('data-sort-controls'));
+  const priceLink = /<p[^>]*>Overweeg je ook een park in een andere streek\? <a href="\/regio\/overijssel#vergelijk-overijssel"[^>]*>Vergelijk de prijzen van vakantieparken in Overijssel voor hetzelfde weekend<\/a>\.<\/p>/;
+  for (const path of ['/park/vakantiepark-olde-kottink', '/park/vakantiepark-twenhaarsveld']) {
+    assert.match(pages.find((page) => page.path === path).body, priceLink);
+  }
+  assert.doesNotMatch(pages.find(({ path }) => path === '/park/recreatiepark-de-tolplas').body, priceLink);
+
+  const onlyTwoParks = [parks[0], parks[3]];
+  const withoutRegionPage = buildPages({
+    parks: onlyTwoParks,
+    allParks: new Map(onlyTwoParks.map((park) => [park.code, park])),
+    computedAt: '2026-11-05T08:00:00Z',
+  });
+  assert.doesNotMatch(withoutRegionPage.find(({ path }) => path === '/park/vakantiepark-olde-kottink').body, priceLink);
 });
 
 test('Hof van Saksen shows the first three free weekends in date order with their price differences', () => {

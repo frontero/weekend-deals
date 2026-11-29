@@ -46,6 +46,7 @@ const NOTEWORTHY_PERCENT = 5;
 const SITE_NAME = 'Parkje weg';
 // Where the pages live, for the links search engines read from the structured data.
 const SITE_URL = 'https://parkjeweg.nl';
+const OVERIJSSEL_COMPARISON_ID = 'vergelijk-overijssel';
 
 const PAGE_PATH =
   /^\/(?:parken|weekenden|park\/[a-z0-9-]+|weekend\/\d{4}-\d{2}-\d{2}|regio\/[a-z0-9-]+|thema\/[a-z0-9-]+|land\/[a-z0-9-]+|aanbieder\/[a-z0-9-]+(?:\/[a-z0-9-]+)?|feestdag\/[a-z0-9-]+|cijfers|vakantie\/[a-z0-9-]+|last-minute|privacy|zo-werkt-het|sitemap\.xml|robots\.txt)$/;
@@ -1159,7 +1160,7 @@ function nextParkWeekendsSection(park, weekends) {
  * @param regionPages the regions the park belongs to that have a page, the most specific first
  * @param themes the themes with a page that list this park; `themeOf` those of a single facility, by that facility
  */
-function parkPage(park, { pathOf, nearby, today, updated, accommodations, places, weekendCount, regionPages, themes: themePages, themeOf, occasionsOf, holidayOffers = [], brandPages = [] }) {
+function parkPage(park, { pathOf, nearby, today, updated, accommodations, places, weekendCount, regionPages, themes: themePages, themeOf, occasionsOf, holidayOffers = [], brandPages = [], showOverijsselComparison }) {
   const name = fullName(park);
   // People search a park by its town too ("roompot breskens"): the title names it when the park's name does not.
   // As a word of its own: "Weerterbergen" does not name Weert.
@@ -1240,6 +1241,7 @@ function parkPage(park, { pathOf, nearby, today, updated, accommodations, places
         : html`<div class="mt-6 flex flex-col gap-4 rounded-[2rem] bg-sun-wash p-6 sm:flex-row sm:items-center"><p class="flex-1 font-semibold">Voor ${partyLabel(PAGE_PARTY)} vonden we bij ${name} geen vrij weekend in de komende maanden. Kijk bij ${providerName(park.provider)} voor andere datums, bekijk de parken in de buurt, of <a href="/" class="${link}">zoek een ander weekend</a>.</p>${trackedParkUrl(park, 'parkpagina') && ctaLink(trackedParkUrl(park, 'parkpagina'), `Bekijk bij ${providerName(park.provider)}`, providerName(park.provider))}</div>`
     }
     ${intro}
+    ${showOverijsselComparison && html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Overweeg je ook een park in een andere streek? <a href="${regionPath('Overijssel')}#${OVERIJSSEL_COMPARISON_ID}" class="${link}">Vergelijk de prijzen van vakantieparken in Overijssel voor hetzelfde weekend</a>.</p>`}
     ${
       todo.length > 0 &&
       html`<section aria-labelledby="todo" class="mt-10">
@@ -1591,8 +1593,8 @@ function overijsselComparison(parks, { pathOf, today }) {
     return null;
   }
   const selected = overijsselWeekend(choices, today);
-  return { body: html`<section aria-labelledby="vergelijk-overijssel" class="mt-8">
-    ${sectionTitle('vergelijk-overijssel', '🗺️', 'Vergelijk vakantieparken per streek')}
+  return { body: html`<section aria-labelledby="${OVERIJSSEL_COMPARISON_ID}" class="mt-8">
+    ${sectionTitle(OVERIJSSEL_COMPARISON_ID, '🗺️', 'Vergelijk vakantieparken per streek')}
     <p class="mt-2 text-sm text-ink-secondary">${selected === null
       ? 'Voor deze selectie hebben we nog geen weekendprijs gevonden.'
       : `${formatWeekend(selected.weekend)}. Totaalprijs van het goedkoopste beschikbare huisje voor ${partyLabel(PAGE_PARTY)}, inclusief verplichte toeslagen.`}</p>
@@ -2322,6 +2324,9 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
   }
   const regions = [...regionLists].filter(enough).sort(bySize);
   const regionsWithPage = new Set(regions.map(([region]) => region));
+  const overijssel = regionsWithPage.has('Overijssel')
+    ? overijsselComparison(regionLists.get('Overijssel'), { pathOf, today: localDate })
+    : null;
   const countries = [...Map.groupBy(everyPark.filter((park) => park.country), (park) => park.country)].filter(enough).sort(bySize);
 
   const brands = [...Map.groupBy(everyPark.filter((park) => park.brand), (park) => park.brand)].filter(enough).sort(bySize);
@@ -2433,6 +2438,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         occasionsOf: details.occasionsOf,
         holidayOffers: holidayOffersOf(park),
         brandPages: brandPagesOf(park),
+        showOverijsselComparison: overijssel !== null && (park.code === 'OTK' || park.code === 'TVD'),
       }),
     ),
     ...weekends.map(({ weekend, offers }, index) =>
@@ -2454,7 +2460,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         pathOf,
         surroundings: details.surroundings,
         links: brandLinks(regionPath(region)),
-        comparison: region === 'Overijssel' ? overijsselComparison(list, { pathOf, today: localDate }) : null,
+        comparison: region === 'Overijssel' ? overijssel : null,
       }),
     ),
     ...countries.map(([country, list]) =>
