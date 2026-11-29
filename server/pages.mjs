@@ -1549,9 +1549,11 @@ function germanyComparison(parks, { pathOf, today }) {
   };
 }
 
-// https://www.landal.nl/bestemmingen/nederland/overijssel and the three parks' own guides.
+// https://www.landal.nl/bestemmingen/nederland/overijssel and the parks' own guides.
 const OVERIJSSEL_PARKS = [
   { code: 'OTK', area: 'Twente', reason: 'Wandel of fiets door het Dinkeldal bij Beuningen.' },
+  // https://www.detolplas.nl/
+  { code: 'TPS', area: 'Twente en Salland', reason: 'Verblijf bij een recreatieplas met strand in Hoge Hexel.' },
   { code: 'OZL', area: 'Weerribben-Wieden', reason: 'Verken het waterrijke natuurgebied vanuit Ossenzijl.' },
   { code: 'TVD', area: 'Sallandse Heuvelrug', reason: 'Loop vanuit Holten naar het bos en de heide rond de Holterberg.' },
 ];
@@ -1594,7 +1596,7 @@ function overijsselComparison(parks, { pathOf, today }) {
     <p class="mt-2 text-sm text-ink-secondary">${selected === null
       ? 'Voor deze selectie hebben we nog geen weekendprijs gevonden.'
       : `${formatWeekend(selected.weekend)}. Totaalprijs van het goedkoopste beschikbare huisje voor ${partyLabel(PAGE_PARTY)}, inclusief verplichte toeslagen.`}</p>
-    <ul class="mt-4 grid gap-4 md:grid-cols-3">${choices.map((choice) => overijsselParkCard(choice, pathOf, selected))}</ul>
+    <ul class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">${choices.map((choice) => overijsselParkCard(choice, pathOf, selected))}</ul>
   </section>` };
 }
 
@@ -1907,9 +1909,10 @@ function lastMinutePage(weekends, { pathOf, occasionsOf, parks, regions = [], br
       ${sectionTitle('tips', '💡', 'Zo boek je een last minute vakantiepark')}
       <ul class="mt-3 max-w-3xl list-disc space-y-2 pl-5 leading-relaxed text-ink-secondary">
         <li><strong class="text-ink">Vergelijk met de normale prijs.</strong> Bij elk park staat hoeveel de prijs onder of boven de normale weekendprijs van dat park ligt. Zo zie je of last minute ook echt goedkoper is.</li>
-        <li><strong class="text-ink">Kijk ook naar het weekend daarna.</strong> Een week later is er vaak meer keus, en soms is het goedkoper.</li>
         <li><strong class="text-ink">Boek bij het park zelf.</strong> De knop brengt je naar de site van het park. Daar zie je de prijs van dit moment en rond je de boeking af.</li>
       </ul>
+      <p class="mt-3 max-w-3xl text-ink-secondary">Ga je liever later weg? <a href="/weekenden" class="${link}">Vergelijk de prijzen en beschikbaarheid van alle weekenden</a>.</p>
+      <p class="mt-3 max-w-3xl text-ink-secondary">${figuresLink} Bekijk de gemeten weekendprijzen per maand en regio.</p>
       <p class="mt-3"><a href="/zo-werkt-het" class="${link}">Zo werkt het vergelijken</a></p>
     </section>
     ${popularSection(parks, { pathOf })}

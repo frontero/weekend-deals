@@ -118,20 +118,22 @@ test('Weerterbergen explains the two names and gives families a choice near the 
   assert.doesNotMatch(pages.find(({ path }) => path === '/park/vakantiepark-gulpen').body, /weerterbergen-gezin/);
 });
 
-test('Overijssel compares the three selected parks for the first weekend with matching prices', () => {
+test('Overijssel compares four selected parks for the first weekend with matching prices', () => {
   const parks = [
     { code: 'OTK', name: 'Vakantiepark Olde Kottink' },
+    { code: 'TPS', name: 'Recreatiepark De Tolplas', brand: 'roompot' },
     { code: 'OZL', name: 'Waterstaete Ossenzijl' },
     { code: 'TVD', name: 'Vakantiepark Twenhaarsveld' },
   ].map((park, index) => ({ ...gulpen, ...park, region: 'Overijssel (NL)', weekends: [
-    weekend('2026-11-06', index === 0 ? '2026-11-09' : '2026-11-08', 9900, 0),
+    weekend('2026-11-06', park.code === 'TPS' ? '2026-11-08' : '2026-11-09', 9900, 0),
     weekend('2026-11-13', '2026-11-16', (310 + index * 10) * 100, 0),
   ] }));
   const allParks = new Map(parks.map((park) => [park.code, park]));
   const page = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' }).find(({ path }) => path === '/regio/overijssel');
   const comparison = page.body.match(/<section aria-labelledby="vergelijk-overijssel"[\s\S]*?<\/section>/)[0];
   assert.match(comparison, /vr 13 nov – ma 16 nov.*2 personen, inclusief verplichte toeslagen/);
-  assert.match(comparison, /Twente[\s\S]*Olde Kottink[\s\S]*€ 310[\s\S]*Weerribben-Wieden[\s\S]*Waterstaete Ossenzijl[\s\S]*€ 320[\s\S]*Sallandse Heuvelrug[\s\S]*Twenhaarsveld[\s\S]*€ 330/);
+  assert.match(comparison, /Twente[\s\S]*Olde Kottink[\s\S]*€ 310[\s\S]*Twente en Salland[\s\S]*href="\/park\/recreatiepark-de-tolplas"[^>]*>Roompot Recreatiepark De Tolplas<\/a>[\s\S]*Hoge Hexel[\s\S]*€ 320/);
+  assert.match(comparison, /Weerribben-Wieden[\s\S]*Waterstaete Ossenzijl[\s\S]*€ 330[\s\S]*Sallandse Heuvelrug[\s\S]*Twenhaarsveld[\s\S]*€ 340/);
   assert.ok(page.body.indexOf('id="vergelijk-overijssel"') < page.body.indexOf('data-sort-controls'));
 });
 
@@ -461,6 +463,9 @@ test('the last-minute page says how many parks have room and gives tips', () => 
   const page = pageAt('/last-minute');
   assert.match(page.body, /Voor vr 6 nov – ma 9 nov hebben nog 2 parken plek, waarvan 1 onder zijn normale weekendprijs\. De grootste besparing is 25% bij [^.]*Gulpen/);
   assert.match(page.body, /Zo boek je een last minute vakantiepark/);
+  const tips = page.body.match(/<section aria-labelledby="tips"[\s\S]*?<\/section>/)[0];
+  assert.match(tips, /<p[^>]*>Ga je liever later weg\? <a href="\/weekenden"[^>]*>Vergelijk de prijzen en beschikbaarheid van alle weekenden<\/a>\.<\/p>/);
+  assert.match(tips, /<p[^>]*><a href="\/cijfers"[^>]*>Wanneer zijn vakantieparken het goedkoopst\?<\/a> Bekijk de gemeten weekendprijzen per maand en regio\.<\/p>/);
 });
 
 test('a holiday page lists the stay the parks rent out for it, cheapest first, and the park and weekend pages point to it', () => {
