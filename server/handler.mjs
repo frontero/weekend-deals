@@ -14,7 +14,7 @@ import { ISSUE_KINDS } from './seo.mjs';
 import { seoAlertReport } from './seo-alerts.mjs';
 import { seoRecoveryReport } from './seo-recovery.mjs';
 import { trackedIndexRows } from './index-tracking.mjs';
-import { trafficReport, dayReport } from './traffic.mjs';
+import { aiReferralReport, trafficReport, dayReport } from './traffic.mjs';
 import { withClickOrigin } from './tradetracker.mjs';
 
 const JSON_TYPE = 'application/json; charset=utf-8';
@@ -82,7 +82,7 @@ const jsonText = (text) => new Response(text, { headers: { 'Content-Type': JSON_
  * @param googleApiKey for the Google reviews of a park; without it they link to Google Maps only
  * @param affiliateLinks per provider the affiliate deep-link template, see server/affiliate.mjs
  * @param recordEvent stores one count from server/events.mjs; without it nothing is counted
- * @param queryEvents runs SQL on those counts for the admin's Bezoekers page (server/traffic.mjs)
+ * @param queryEvents runs SQL on those counts for the admin's Bezoekers and SEO pages (server/traffic.mjs)
  */
 export function createApiHandler(
   db,
@@ -297,12 +297,14 @@ export function createApiHandler(
     // What the last check of the public pages found (server/seo.mjs).
     'GET /admin/seo': forAdmins(async () => {
       const since = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const [audit, search, searchTotals, index, sitemaps, pages, speed, bing, indexRequests, googlebotCrawls, recovery, pageWeeks] = await Promise.all([
+      const [audit, search, searchTotals, index, sitemaps, pages, speed, bing, indexRequests, googlebotCrawls, recovery, pageWeeks, aiReferrals] = await Promise.all([
         db.seoAudit(), db.searchSummary(since), db.searchTotals(), db.pageIndex(), db.searchSitemaps(), db.pagePaths(), db.pageSpeed(),
         db.bing(), db.indexRequests(), db.googlebotCrawls(), seoRecoveryReport(db), db.seoImpressionWeeks(),
+        queryEvents === null ? null : aiReferralReport(queryEvents).catch(() => null),
       ]);
       const alerts = seoAlertReport({ index, totals: searchTotals, sitemaps, pageWeeks, crawls: googlebotCrawls });
-      return json({ audit, kinds: ISSUE_KINDS, search, searchTotals, index, trackedIndex: trackedIndexRows(index, indexRequests, googlebotCrawls, pages), sitemaps, pageCount: pages.length, speed, bing, recovery, alerts });
+      return json({ audit, kinds: ISSUE_KINDS, search, searchTotals, index, trackedIndex: trackedIndexRows(index, indexRequests, googlebotCrawls, pages),
+        sitemaps, pageCount: pages.length, speed, bing, recovery, alerts, aiReferrals });
     }),
 
     // One park's prices per round and weekend for a party size.

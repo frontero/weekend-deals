@@ -18,6 +18,7 @@ const PATH = /^\/[a-z0-9/._-]{0,120}$/;
 const PAGE_KINDS = new Set(['park', 'parken', 'weekend', 'weekenden', 'regio', 'thema', 'land', 'aanbieder', 'feestdag', 'vakantie', 'last-minute', 'cijfers', 'privacy', 'zo-werkt-het']);
 const BOT = /bot|crawl|spider|slurp|headless|lighthouse|preview|facebookexternalhit|python|curl|wget|httpclient|java\//i;
 const SOURCES = [
+  ['gemini.google.com', /^gemini\.google\.com$/],
   ['google', /(^|\.)google\.[a-z.]+$/],
   ['bing', /(^|\.)bing\.com$/],
   ['duckduckgo', /(^|\.)duckduckgo\.com$/],

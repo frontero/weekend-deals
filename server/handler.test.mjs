@@ -16,6 +16,33 @@ const open = (name) => openDatabase(connectFile(join(directory, name)).client);
 const call = (handle, method, path, body) =>
   handle(new Request(`http://localhost/api${path}`, { method, body: body && JSON.stringify(body) }));
 
+test('the SEO overview aggregates AI arrivals by service and landing page', async () => {
+  const db = await open('seo-ai-referrals.db');
+  const queryEvents = async (sql) => {
+    assert.match(sql, /sum\(_sample_interval\) AS visits/);
+    assert.match(sql, /blob1 = 'view' AND blob5 IN \('chatgpt\.com', 'chat\.openai\.com'/);
+    return [
+      { source: 'chatgpt.com', path: '/cijfers', visits: '3' },
+      { source: 'chat.openai.com', path: '/cijfers', visits: '2' },
+      { source: 'copilot.com', path: '/', visits: '2' },
+      { source: 'claude.ai', path: '//example.com', visits: '4' },
+    ];
+  };
+  const seo = (options) => call(createApiHandler(db, options), 'GET', '/admin/seo');
+  const admin = { isAdmin: () => true };
+  assert.equal((await seo({ queryEvents })).status, 403);
+  const data = await (await seo({ ...admin, queryEvents })).json();
+  assert.deepEqual(data.aiReferrals, { days: 30, total: 7, landings: [
+    { source: 'ChatGPT', path: '/cijfers', visits: 5 },
+    { source: 'Copilot', path: '/', visits: 2 },
+  ] });
+  assert.deepEqual((await (await seo({ ...admin, queryEvents: async () => [] })).json()).aiReferrals, { days: 30, total: 0, landings: [] });
+  const failing = await seo({ ...admin, queryEvents: async () => { throw new Error('Unavailable'); } });
+  assert.equal(failing.status, 200);
+  assert.equal((await failing.json()).aiReferrals, null);
+  db.close();
+});
+
 test('the SEO overview warns after confirmed index loss and a material drop across complete weeks', async () => {
   const db = await open('seo-warnings.db');
   const handle = createApiHandler(db, { isAdmin: () => true });

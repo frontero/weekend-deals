@@ -5,6 +5,17 @@
 import { EVENTS_DATASET } from './events.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const AI_REFERRAL_DAYS = 30;
+const AI_LANDING_PATH = /^\/(?:[a-z0-9._-]+\/)*[a-z0-9._-]*$/;
+const AI_REFERRAL_SOURCES = new Map([
+  ['chatgpt.com', 'ChatGPT'],
+  ['chat.openai.com', 'ChatGPT'],
+  ['perplexity.ai', 'Perplexity'],
+  ['claude.ai', 'Claude'],
+  ['gemini.google.com', 'Gemini'],
+  ['copilot.com', 'Copilot'],
+  ['copilot.microsoft.com', 'Copilot'],
+]);
 
 const MAX_ROWS = 10000;
 const MIN_SCAN_VIEWS = 30;
@@ -75,6 +86,28 @@ function conversion(days, field) {
 }
 
 const numbers = (rows, fields) => rows.map((row) => ({ ...row, ...Object.fromEntries(fields.map((field) => [field, Number(row[field]) || 0])) }));
+
+/** Landing-page views carrying a known AI referrer or campaign tag, including existing measurements. */
+export async function aiReferralReport(query, now = Date.now()) {
+  const since = new Date(now - (AI_REFERRAL_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+  const sources = [...AI_REFERRAL_SOURCES.keys()].map((source) => `'${source}'`).join(', ');
+  const rows = await query(`SELECT blob5 AS source, blob4 AS path, sum(_sample_interval) AS visits
+    FROM ${EVENTS_DATASET} WHERE timestamp >= toDateTime('${since} 00:00:00')
+      AND blob1 = 'view' AND blob5 IN (${sources}) AND blob4 != ''
+    GROUP BY source, path`);
+  const arrivals = new Map();
+  for (const row of numbers(rows, ['visits'])) {
+    const source = AI_REFERRAL_SOURCES.get(row.source);
+    if (source === undefined || AI_LANDING_PATH.test(row.path) === false) {
+      continue;
+    }
+    const key = `${source} ${row.path}`;
+    const previous = arrivals.get(key)?.visits ?? 0;
+    arrivals.set(key, { source, path: row.path, visits: previous + row.visits });
+  }
+  const landings = [...arrivals.values()].sort((a, b) => b.visits - a.visits || a.path.localeCompare(b.path) || a.source.localeCompare(b.source));
+  return { days: AI_REFERRAL_DAYS, total: landings.reduce((sum, row) => sum + row.visits, 0), landings };
+}
 
 /**
  * @param query runs one SQL statement on Analytics Engine and gives its rows

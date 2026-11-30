@@ -24,6 +24,7 @@ const pageCount = ref(0);
 const speed = ref(null);
 // Bing Webmaster's figures, read once a day (server/bing.mjs).
 const bing = ref(null);
+const aiReferrals = ref(null);
 // loading, failed or ready
 const state = ref('loading');
 
@@ -33,7 +34,7 @@ onMounted(async () => {
     if (!response.ok) throw new Error(`SEO failed with ${response.status}`);
     ({ audit: audit.value, kinds: kinds.value, search: search.value, searchTotals: searchTotals.value, alerts: alerts.value = null,
       recovery: recovery.value = null, index: index.value, trackedIndex: trackedIndex.value = [], sitemaps: sitemaps.value,
-      pageCount: pageCount.value, speed: speed.value, bing: bing.value } = await response.json());
+      pageCount: pageCount.value, speed: speed.value, bing: bing.value, aiReferrals: aiReferrals.value = null } = await response.json());
     state.value = 'ready';
   } catch {
     state.value = 'failed';
@@ -301,6 +302,43 @@ const byKind = computed(() =>
         </div>
       </section>
     </div>
+
+    <section aria-labelledby="seo-ai-referrals" class="min-w-0 rounded-2xl bg-surface ring-1 ring-line">
+      <h2 id="seo-ai-referrals" class="border-b border-line px-4 py-3 font-semibold sm:px-5">Verkeer vanuit AI-diensten</h2>
+      <p v-if="aiReferrals === null" class="px-4 py-3 text-sm text-ink-secondary sm:px-5">
+        De verkeersmeting is momenteel niet beschikbaar.
+      </p>
+      <p v-else-if="aiReferrals.total === 0" class="px-4 py-3 text-sm text-ink-secondary sm:px-5">
+        Geen herkenbare bezoeken via AI-diensten in de laatste {{ aiReferrals.days }} dagen.
+      </p>
+      <template v-else>
+        <p class="px-4 py-3 text-sm text-ink-secondary sm:px-5">
+          Laatste {{ aiReferrals.days }} dagen · {{ count(aiReferrals.total) }} in totaal via herkenbare AI-links.
+        </p>
+        <table class="w-full text-left text-sm">
+          <thead class="text-ink-secondary">
+            <tr class="border-b border-line">
+              <th scope="col" class="px-4 py-2.5 font-medium sm:px-5">Landingspagina</th>
+              <th scope="col" class="px-2 py-2.5 font-medium sm:px-5">AI-bron</th>
+              <th scope="col" class="px-4 py-2.5 text-right font-medium sm:px-5">Bezoeken</th>
+            </tr>
+          </thead>
+          <tbody class="tabular-nums">
+            <tr
+              v-for="row in aiReferrals.landings"
+              :key="row.source + row.path"
+              class="border-b border-line last:border-0"
+            >
+              <th scope="row" class="px-4 py-2 font-normal sm:px-5">
+                <a :href="row.path" class="break-all font-medium text-accent underline">{{ row.path }}</a>
+              </th>
+              <td class="px-2 py-2 sm:px-5">{{ row.source }}</td>
+              <td class="px-4 py-2 text-right font-semibold sm:px-5">{{ count(row.visits) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </section>
 
     <h2 class="text-lg font-semibold">Bing</h2>
     <p v-if="!bing" class="text-sm text-ink-secondary">Nog niet gekoppeld. Dit heeft een eigen sleutel nodig (scripts/setup-bing.sh) en loopt daarna één keer per dag mee met een prijsronde. Bing levert ook de zoekresultaten van DuckDuckGo en Ecosia.</p>

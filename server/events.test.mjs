@@ -18,6 +18,8 @@ const request = (path, { method = 'GET', headers = {}, body } = {}) =>
 
 test('names where a visit came from: campaign, known sites, other hosts, direct and the site itself', () => {
   assert.equal(trafficSource('https://www.google.nl/', 'parkjeweg.nl'), 'google');
+  assert.equal(trafficSource('https://gemini.google.com/app', 'parkjeweg.nl'), 'gemini.google.com');
+  assert.equal(trafficSource('', 'parkjeweg.nl', 'chatgpt.com'), 'chatgpt.com');
   assert.equal(trafficSource('https://l.facebook.com/', 'parkjeweg.nl'), 'facebook');
   assert.equal(trafficSource('https://t.co/abc', 'parkjeweg.nl'), 'x');
   assert.equal(trafficSource('https://www.kampeerforum.nl/topic/1', 'parkjeweg.nl'), 'kampeerforum.nl');
