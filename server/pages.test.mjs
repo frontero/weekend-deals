@@ -147,7 +147,7 @@ test('Weerterbergen explains the two names and gives families a choice near the 
   assert.doesNotMatch(pages.find(({ path }) => path === '/park/vakantiepark-gulpen').body, /weerterbergen-gezin/);
 });
 
-test('Overijssel compares four selected parks for the first weekend with matching prices', () => {
+test('Overijssel compares four selected parks on the first two weekends with matching prices', () => {
   const parks = [
     { code: 'OTK', name: 'Vakantiepark Olde Kottink' },
     { code: 'TPS', name: 'Recreatiepark De Tolplas', brand: 'roompot' },
@@ -156,12 +156,15 @@ test('Overijssel compares four selected parks for the first weekend with matchin
   ].map((park, index) => ({ ...gulpen, ...park, region: 'Overijssel (NL)', weekends: [
     weekend('2026-11-06', park.code === 'TPS' ? '2026-11-08' : '2026-11-09', 9900, 0),
     weekend('2026-11-13', '2026-11-16', (310 + index * 10) * 100, 0),
+    weekend('2026-11-20', '2026-11-23', (380 - index * 10) * 100, 0),
   ] }));
   const allParks = new Map(parks.map((park) => [park.code, park]));
   const pages = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' });
   const page = pages.find(({ path }) => path === '/regio/overijssel');
   const comparison = page.body.match(/<section aria-labelledby="vergelijk-overijssel"[\s\S]*?<\/section>/)[0];
-  assert.match(comparison, /vr 13 nov – ma 16 nov.*2 personen, inclusief verplichte toeslagen/);
+  assert.match(comparison, /Twee weekenden van vrijdag tot maandag.*2 personen, inclusief verplichte toeslagen/);
+  assert.match(comparison, /Olde Kottink[\s\S]*?vr 13 nov – ma 16 nov[\s\S]*?€ 310[\s\S]*?vr 20 nov – ma 23 nov[\s\S]*?€ 380/);
+  assert.doesNotMatch(comparison, /vr 6 nov|€ 99/);
   assert.match(comparison, /Twente[\s\S]*Olde Kottink[\s\S]*€ 310[\s\S]*Twente en Salland[\s\S]*href="\/park\/recreatiepark-de-tolplas"[^>]*>Roompot Recreatiepark De Tolplas<\/a>[\s\S]*Hoge Hexel[\s\S]*€ 320/);
   assert.match(comparison, /Weerribben-Wieden[\s\S]*Waterstaete Ossenzijl[\s\S]*€ 330[\s\S]*Sallandse Heuvelrug[\s\S]*Twenhaarsveld[\s\S]*€ 340/);
   assert.ok(page.body.indexOf('id="vergelijk-overijssel"') < page.body.indexOf('data-sort-controls'));
@@ -699,6 +702,64 @@ test('the Easter banner shows the dates, total price and available parks, and Al
   assert.match(weekendsBody, /<p[^>]*><a href="\/cijfers"[^>]*>Wanneer zijn vakantieparken het goedkoopst\?<\/a> Vergelijk/);
   const after = buildPages({ parks: [gulpen], allParks, computedAt: '2027-03-31T06:00:00.000Z', details });
   assert.match(after.find((page) => page.path === '/weekenden').body, /Vakantiehuis met Pasen 2028/);
+});
+
+test('Easter compares country medians for the exact four-night stay', () => {
+  const german = { ...gulpen, code: 'DE', name: 'Duits testpark', country: 'DE', region: null };
+  const parks = [gulpen, hoogduin, german];
+  const offers = [
+    { code: gulpen.code, priceCents: 50001 },
+    { code: hoogduin.code, priceCents: 30001 },
+    { code: german.code, priceCents: 45000 },
+  ].map((offer) => ({ ...offer, bookingUrl: 'https://www.landal.nl/boeken?pasen' }));
+  const holidayStays = [
+    { arrival: '2027-03-26', departure: '2027-03-29', offers: [{ code: gulpen.code, priceCents: 10000 }] },
+    { arrival: '2027-03-26', departure: '2027-03-30', offers },
+  ];
+  const built = buildPages({
+    parks, allParks: new Map(parks.map((park) => [park.code, park])),
+    computedAt: '2026-11-25T06:00:00.000Z', details: { holidayStays },
+  });
+  const body = built.find(({ path }) => path === '/feestdag/pasen').body;
+  const section = body.match(/<section aria-labelledby="pasen-per-land"[\s\S]*?<\/section>/)[0];
+  assert.match(section, /26[^<]*30 maart 2027 · 4 nachten voor 2 personen/);
+  assert.match(section, /Duitsland[\s\S]*?1 park met plek[\s\S]*?Middelste prijs <strong>€ 450/);
+  assert.match(section, /Nederland[\s\S]*?2 parken met plek · vanaf <strong>€ 301[\s\S]*?Middelste prijs <strong>€ 401/);
+  assert.doesNotMatch(section, /€ 100/);
+});
+
+test('Rabbit Hill compares exact weekends from the four-adult overview and can show a change in cheapest park', () => {
+  const rabbitHill = { ...gulpen, code: 'RHL', name: 'Vakantiepark Rabbit Hill' };
+  const miggelenberg = { ...gulpen, code: 'MBG', name: 'Vakantiepark Miggelenberg' };
+  const fourAdults = [
+    { ...rabbitHill, weekends: [
+      weekend('2026-11-06', '2026-11-09', 9900, 0),
+      weekend('2026-11-13', '2026-11-16', 31700, 0),
+      weekend('2026-11-20', '2026-11-23', 28700, 0),
+      weekend('2026-11-27', '2026-11-30', 35700, 0),
+    ] },
+    { ...miggelenberg, weekends: [
+      weekend('2026-11-06', '2026-11-08', 10100, 0),
+      weekend('2026-11-13', '2026-11-16', 32700, 0),
+      weekend('2026-11-20', '2026-11-23', 30700, 0),
+      weekend('2026-11-27', '2026-11-30', 33700, 0),
+    ] },
+  ];
+  const parkPath = '/park/vakantiepark-rabbit-hill';
+  const parks = [rabbitHill, miggelenberg];
+  const input = {
+    parks, allParks: new Map(parks.map((park) => [park.code, park])),
+    computedAt: '2026-11-05T08:00:00Z',
+  };
+  const page = buildPages({ ...input, details: { parksOf: (key) => key === 'a4-c0' ? fourAdults : [] } })
+    .find(({ path }) => path === parkPath);
+  assert.match(page.body, /id="park-intro"[^>]*>Bij Rabbit Hill.*binnenbad.*hondenbungalow.*Avonturenhof/);
+  const section = page.body.match(/<section aria-labelledby="rabbit-hill-miggelenberg"[\s\S]*?<\/section>/)[0];
+  assert.match(section, /voor 4 volwassenen/);
+  assert.match(section, /vr 13 nov – ma 16 nov[\s\S]*?€ 317[\s\S]*?href="\/park\/vakantiepark-miggelenberg"[\s\S]*?€ 327/);
+  assert.match(section, /vr 27 nov – ma 30 nov[\s\S]*?€ 357[\s\S]*?€ 337/);
+  assert.doesNotMatch(section, /vr 6 nov|vr 20 nov|€ 420/);
+  assert.doesNotMatch(buildPages(input).find(({ path }) => path === parkPath).body, /id="rabbit-hill-miggelenberg"/);
 });
 
 test('Alle weekenden uses comparable prices to highlight the first, cheapest and most available dates', () => {
