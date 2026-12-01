@@ -47,6 +47,8 @@ const SITE_NAME = 'Parkje weg';
 // Where the pages live, for the links search engines read from the structured data.
 const SITE_URL = 'https://parkjeweg.nl';
 const OVERIJSSEL_COMPARISON_ID = 'vergelijk-overijssel';
+const ARDENNES_REGION_PATH = '/regio/ardennen';
+const LANDAL_ARDENNES_PATH = '/aanbieder/landal/ardennen';
 
 const PAGE_PATH =
   /^\/(?:parken|weekenden|park\/[a-z0-9-]+|weekend\/\d{4}-\d{2}-\d{2}|regio\/[a-z0-9-]+|thema\/[a-z0-9-]+|land\/[a-z0-9-]+|aanbieder\/[a-z0-9-]+(?:\/[a-z0-9-]+)?|feestdag\/[a-z0-9-]+|cijfers|vakantie\/[a-z0-9-]+|last-minute|privacy|zo-werkt-het|sitemap\.xml|robots\.txt)$/;
@@ -1560,7 +1562,18 @@ const OVERIJSSEL_PARKS = [
   { code: 'TVD', area: 'Sallandse Heuvelrug', reason: 'Loop vanuit Holten naar het bos en de heide rond de Holterberg.' },
 ];
 
-function overijsselWeekend(choices, today) {
+const ARDENNES_PARKS = [
+  // https://www.landal.nl/parken/village-les-gottales
+  { code: 'VLS', area: 'Trois-Ponts', reason: 'Rustig park met uitzicht over de heuvels vanaf de St.-Jacquesberg.' },
+  // https://www.landal.nl/parken/namur-nature/op-en-rond-het-park
+  { code: 'NRE', area: 'Gesves', reason: 'Padel en minigolf op het park in de Samsonvallei.' },
+  // https://www.landal.nl/parken/resort-val-de-bois-durbuy
+  { code: 'VDS', area: 'Bij Durbuy', reason: 'Glamping en lodges. Sommige accommodaties hebben een eigen hottub.' },
+  // https://www.landal.nl/parken/hillview-resort-grandvoir/op-en-rond-het-park
+  { code: 'GVR', area: 'Neufchâteau', reason: 'Met een binnen- en buitenspeeltuin voor kinderen.' },
+];
+
+function sharedWeekend(choices, today) {
   const available = new Map();
   for (const { park } of choices) {
     for (const weekend of park.weekends) {
@@ -1576,7 +1589,7 @@ function overijsselWeekend(choices, today) {
   return sorted.find(({ prices }) => prices.size === choices.length) ?? sorted[0] ?? null;
 }
 
-function overijsselParkCard({ park, area, reason }, pathOf, selected) {
+function comparisonParkCard({ park, area, reason }, pathOf, selected) {
   const price = selected?.prices.get(park.code);
   return html`<li class="min-w-0 space-y-1 rounded-2xl bg-surface p-4 ring-1 ring-line">
     <h3 class="font-extrabold">${area}</h3>
@@ -1586,20 +1599,32 @@ function overijsselParkCard({ park, area, reason }, pathOf, selected) {
   </li>`;
 }
 
-function overijsselComparison(parks, { pathOf, today }) {
+function sameWeekendComparison(parks, selection, { id, heading, pathOf, today, intro = null }) {
   const byCode = new Map(parks.map((park) => [park.code, park]));
-  const choices = OVERIJSSEL_PARKS.filter(({ code }) => byCode.has(code)).map((choice) => ({ ...choice, park: byCode.get(choice.code) }));
+  const choices = selection.filter(({ code }) => byCode.has(code)).map((choice) => ({ ...choice, park: byCode.get(choice.code) }));
   if (choices.length < 2) {
     return null;
   }
-  const selected = overijsselWeekend(choices, today);
-  return { body: html`<section aria-labelledby="${OVERIJSSEL_COMPARISON_ID}" class="mt-8">
-    ${sectionTitle(OVERIJSSEL_COMPARISON_ID, '🗺️', 'Vergelijk vakantieparken per streek')}
+  const selected = sharedWeekend(choices, today);
+  return { body: html`<section aria-labelledby="${id}" class="mt-8">
+    ${sectionTitle(id, '🗺️', heading)}
+    ${intro !== null && html`<p class="mt-2 text-sm text-ink-secondary">${intro}</p>`}
     <p class="mt-2 text-sm text-ink-secondary">${selected === null
       ? 'Voor deze selectie hebben we nog geen weekendprijs gevonden.'
       : `${formatWeekend(selected.weekend)}. Totaalprijs van het goedkoopste beschikbare huisje voor ${partyLabel(PAGE_PARTY)}, inclusief verplichte toeslagen.`}</p>
-    <ul class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">${choices.map((choice) => overijsselParkCard(choice, pathOf, selected))}</ul>
+    <ul class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">${choices.map((choice) => comparisonParkCard(choice, pathOf, selected))}</ul>
   </section>` };
+}
+
+function ardennesComparison(parks, { pathOf, today }) {
+  const landalParks = parks.filter(({ brand }) => brand === 'landal');
+  return sameWeekendComparison(landalParks, ARDENNES_PARKS, {
+    id: 'vergelijk-ardennen',
+    heading: 'Vergelijk Landal-parken in de Ardennen',
+    intro: `Parkjeweg volgt ${count(landalParks.length, 'Landal-park', 'Landal-parken')} in de Ardennen. De volledige lijst staat onder deze vergelijking.`,
+    pathOf,
+    today,
+  });
 }
 
 /**
@@ -2325,7 +2350,9 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
   const regions = [...regionLists].filter(enough).sort(bySize);
   const regionsWithPage = new Set(regions.map(([region]) => region));
   const overijssel = regionsWithPage.has('Overijssel')
-    ? overijsselComparison(regionLists.get('Overijssel'), { pathOf, today: localDate })
+    ? sameWeekendComparison(regionLists.get('Overijssel'), OVERIJSSEL_PARKS, {
+        id: OVERIJSSEL_COMPARISON_ID, heading: 'Vergelijk vakantieparken per streek', pathOf, today: localDate,
+      })
     : null;
   const countries = [...Map.groupBy(everyPark.filter((park) => park.country), (park) => park.country)].filter(enough).sort(bySize);
 
@@ -2346,12 +2373,13 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         return true;
       });
   });
+  const brandPlacePages = brandPlaces.filter(({ brand, name }) => brandPath(brand, name) !== LANDAL_ARDENNES_PATH);
   const brandLinks = (general) =>
-    brandPlaces.filter((entry) => entry.general === general).map(({ brand, name, list }) => [brandPath(brand, name), brandName(brand), list.length, '🏷️']);
+    brandPlacePages.filter((entry) => entry.general === general).map(({ brand, name, list }) => [brandPath(brand, name), brandName(brand), list.length, '🏷️']);
 
   // A park points to its brand's lists it is on: the regions first, its country after, then all of the brand.
   const brandPagesOf = (park) => [
-    ...brandPlaces.filter(({ brand, list }) => brand === park.brand && list.includes(park)).map(({ brand, name, place }) => [brandPath(brand, name), `${brandName(brand)} ${place}`]),
+    ...brandPlacePages.filter(({ brand, list }) => brand === park.brand && list.includes(park)).map(({ brand, name, place }) => [brandPath(brand, name), `${brandName(brand)} ${place}`]),
     ...brands.filter(([brand]) => brand === park.brand).map(([brand]) => [brandPath(brand), `Alle parken van ${brandName(brand)}`]),
   ];
 
@@ -2460,7 +2488,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         pathOf,
         surroundings: details.surroundings,
         links: brandLinks(regionPath(region)),
-        comparison: region === 'Overijssel' ? overijssel : null,
+        comparison: region === 'Overijssel' ? overijssel : region === 'Ardennen' ? ardennesComparison(list, { pathOf, today: localDate }) : null,
       }),
     ),
     ...countries.map(([country, list]) =>
@@ -2485,10 +2513,13 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         emoji: '🏷️',
         pathOf,
         brand,
-        links: brandPlaces.filter((entry) => entry.brand === brand).map(({ name, list: there }) => [brandPath(brand, name), name, there.length]),
+        links: brandPlaces.filter((entry) => entry.brand === brand).map(({ name, list: there }) => {
+          const path = brandPath(brand, name);
+          return [path === LANDAL_ARDENNES_PATH ? ARDENNES_REGION_PATH : path, name, there.length];
+        }),
       }),
     ),
-    ...brandPlaces.map(({ brand, name, place, general, list }) =>
+    ...brandPlacePages.map(({ brand, name, place, general, list }) =>
       placePage(name, list, {
         path: brandPath(brand, name),
         place,
@@ -2761,7 +2792,7 @@ export function sitemap(origin, pages) {
     html`<url><loc>${origin}${path}</loc>${computedAt && html`<lastmod>${computedAt.slice(0, 10)}</lastmod>`}</url>`;
   return html`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${[{ path: '/' }, { path: HOW_PATH }, ...pages].map(entry)}
+${[{ path: '/' }, { path: HOW_PATH }, ...pages.filter(({ path }) => path !== LANDAL_ARDENNES_PATH)].map(entry)}
 </urlset>
 `.text;
 }
@@ -2775,7 +2806,10 @@ const headers = (type) => ({ 'Content-Type': `${type}; charset=utf-8`, 'Cache-Co
  * @param stylesheet the app's built stylesheet, so the pages look like the app
  */
 export async function servePage(db, request, { stylesheet }) {
-  const { origin, hostname, pathname } = new URL(request.url);
+  const { origin, hostname, pathname, search } = new URL(request.url);
+  if (pathname === LANDAL_ARDENNES_PATH) {
+    return Response.redirect(`${origin}${ARDENNES_REGION_PATH}${search}`, 301);
+  }
   if (pathname === '/robots.txt') return new Response(robots(origin), { headers: headers('text/plain') });
   if (pathname === '/sitemap.xml') return new Response(sitemap(origin, await db.pagePaths()), { headers: headers('application/xml') });
   const page = pathname === '/privacy' ? privacyPage(hostname) : pathname === HOW_PATH ? howPage() : await db.page(pathname);
@@ -2793,6 +2827,9 @@ export async function servePage(db, request, { stylesheet }) {
 export function addressKind(pathname) {
   if (pathname === '/' || pathname === '/beheer' || pathname.startsWith('/beheer/')) return 'app';
   const bare = pathname.replace(/\/+$/, '');
+  if (bare === LANDAL_ARDENNES_PATH) {
+    return { redirect: ARDENNES_REGION_PATH };
+  }
   if (bare !== pathname && (bare === '' || isPagePath(bare))) return { redirect: bare || '/' };
   return 'missing';
 }
