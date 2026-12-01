@@ -2155,8 +2155,56 @@ function seasonPage(season, { year, matching, long, lastKnown, pathOf, occasions
   };
 }
 
-function parksIndex(parks, { pathOf, regions, themes, countries: countryPages, brands, holidays }) {
-  const byCountry = Map.groupBy(parks, (park) => countryName(park.country) || 'Overig');
+const parkCountry = (park) => countryName(park.country) || 'Overig';
+
+function nextCountryWeekend(weekends, today) {
+  for (const { weekend: { arrival }, offers } of weekends) {
+    if (arrival < today || day(arrival).getUTCDay() !== FRIDAY) {
+      continue;
+    }
+    const departure = shiftDays(arrival, 3);
+    const comparable = offers.filter(({ park, weekend }) =>
+      parkCountry(park) !== 'Overig' && weekend.departure === departure && Number.isFinite(weekend.priceCents) && weekend.priceCents > 0,
+    );
+    if (comparable.length > 0) {
+      return { weekend: { arrival, departure }, offers: comparable };
+    }
+  }
+  return null;
+}
+
+function parkCountryCard(country, href, offers) {
+  const cheapest = cheapestOf(offers?.map(({ weekend }) => weekend) ?? []);
+  const available = new Set(offers?.map(({ park }) => park.code)).size;
+  return html`<li class="min-w-0 rounded-2xl bg-surface p-4 ring-1 ring-line">
+    <h3 class="text-lg font-extrabold"><a href="${href}" class="${navLink}">${country}</a></h3>
+    ${cheapest !== null && html`<p class="mt-1 text-sm text-ink-secondary">${count(available, 'park', 'parken')} met plek</p>
+      <p class="mt-1 text-sm">Vanaf <strong class="text-lg font-black tabular-nums">${formatEuros(cheapest.priceCents)}</strong> totaal</p>`}
+    ${offers !== null && cheapest === null && html`<p class="mt-1 text-sm text-ink-secondary">Geen prijs gevonden voor dit weekend</p>`}
+  </li>`;
+}
+
+function parksCountryComparison(countries, countryPages, period) {
+  const destinations = countries.filter(([country]) => country !== 'Overig');
+  if (destinations.length === 0) {
+    return null;
+  }
+  const namesWithPage = new Set(countryPages.map(([country]) => countryName(country)));
+  const byCountry = Map.groupBy(period?.offers ?? [], ({ park }) => parkCountry(park));
+  return html`<section aria-labelledby="countries" class="mt-8">
+    ${sectionTitle('countries', '🌍', 'Vergelijk vakantieparken per land')}
+    ${period === null
+      ? html`<p class="mt-2 text-sm text-ink-secondary">Voor de komende weekenden hebben we nog geen vergelijkbare prijzen.</p>`
+      : html`<p class="mt-2 text-sm text-ink-secondary"><strong>${weekendRange(period.weekend)}</strong> voor ${partyLabel(PAGE_PARTY)}. Per land zie je hoeveel parken plek hadden bij onze prijsmeting en wat het goedkoopste huisje kostte, inclusief verplichte toeslagen.</p>
+        <p class="mt-2 text-sm"><a href="${weekendPath(period.weekend.arrival)}" class="${navLink}">Bekijk de parken met plek voor dit weekend</a></p>`}
+    <ul class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">${destinations.map(([country]) => parkCountryCard(
+      country, namesWithPage.has(country) ? countryPath(country) : `#parken-${slugify(country)}`, period === null ? null : byCountry.get(country) ?? [],
+    ))}</ul>
+  </section>`;
+}
+
+function parksIndex(parks, { pathOf, regions, themes, countries: countryPages, brands, holidays, weekend }) {
+  const byCountry = Map.groupBy(parks, parkCountry);
   const countries = [...byCountry].sort((a, b) => b[1].length - a[1].length);
   const parkRow = (park) => {
     const from = cheapestOf(park.weekends);
@@ -2165,23 +2213,23 @@ function parksIndex(parks, { pathOf, regions, themes, countries: countryPages, b
   const chips = (items) =>
     html`<ul class="mt-4 flex flex-wrap gap-2">${items.map(([href, emoji, label, number]) => html`<li><a href="${href}" class="${chip}"><span aria-hidden="true">${emoji}</span> ${label} <span class="text-ink-muted">${number}</span></a></li>`)}</ul>`;
   const body = html`
-    ${banner('🏕️', 'Alle vakantieparken', html`<p class="mt-3 max-w-2xl font-semibold text-ink-secondary">${parks.length} parken van Landal, Topparken en Molecaten, met de laagste weekendprijs voor ${partyLabel(PAGE_PARTY)} (vrijdag tot maandag).</p><p class="mt-4 flex flex-wrap gap-2"><a href="/last-minute" class="${chip}"><span aria-hidden="true">⏰</span> Last minute: de komende weekenden</a>${holidays.map(holidayChip)}</p>`)}
+    ${banner('🏕️', 'Alle vakantieparken', html`<p class="mt-3 max-w-2xl font-semibold text-ink-secondary">Vergelijk de weekendprijzen van ${count(parks.length, 'vakantiepark', 'vakantieparken')} in Nederland en daarbuiten. Kies een land, regio of aanbieder.</p><p class="mt-4 flex flex-wrap gap-2"><a href="/last-minute" class="${chip}"><span aria-hidden="true">⏰</span> Last minute: de komende weekenden</a>${holidays.map(holidayChip)}</p>`)}
+    ${parksCountryComparison(countries, countryPages, weekend)}
     ${popularSection(parks, { pathOf })}
     <section aria-labelledby="themes" class="mt-10">${sectionTitle('themes', '✨', 'Per thema')}${chips(themes.map(([theme, list]) => [themePath(theme), themeIcon(theme), theme.label, list.length]))}</section>
-    <section aria-labelledby="countries" class="mt-10">${sectionTitle('countries', '🌍', 'Per land')}${chips(countryPages.map(([country, list]) => [countryPath(country), '📍', countryName(country), list.length]))}</section>
     <section aria-labelledby="brands" class="mt-10">${sectionTitle('brands', '🏷️', 'Per aanbieder')}${chips(brands.map(([brand, list]) => [brandPath(brand), '🏷️', brandName(brand), list.length]))}</section>
     <section aria-labelledby="regions" class="mt-10">${sectionTitle('regions', '🗺️', 'Per regio')}${chips(regions.map(([region, list]) => [regionPath(region), '📍', region, list.length]))}</section>
     ${countries.map(
       ([country, list]) => html`<section class="mt-10">
-        <h2 class="text-2xl font-black">${country}</h2>
+        <h2 id="parken-${slugify(country)}" class="text-2xl font-black">${country}</h2>
         <ul class="mt-2 columns-1 gap-8 sm:columns-2">${[...list].sort((a, b) => fullName(a).localeCompare(fullName(b), 'nl')).map(parkRow)}</ul>
       </section>`,
     )}
     ${bestBar(parks, { source: 'overzichtbalk' })}`;
   return {
     path: '/parken',
-    title: 'Alle vakantieparken van Landal, Topparken en Molecaten',
-    description: `${parks.length} vakantieparken in Nederland en daarbuiten, per land, regio en thema, elk met de laagste prijs voor een weekendje weg en de prijs van elk komend weekend.`,
+    title: 'Vakantieparken vergelijken | Prijzen per land',
+    description: `Vergelijk ${count(parks.length, 'vakantiepark', 'vakantieparken')} in Nederland en daarbuiten. Bekijk per land hoeveel parken plek hebben en wat hetzelfde weekend kost.`,
     image: null,
     body: body.text,
   };
@@ -2443,7 +2491,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
   const easterHoliday = holidays.find(({ holiday }) => holiday.slug === EASTER_SLUG);
 
   return [
-    parksIndex(everyPark, { pathOf, regions, themes, countries, brands, holidays: upcoming }),
+    parksIndex(everyPark, { pathOf, regions, themes, countries, brands, holidays: upcoming, weekend: nextCountryWeekend(weekends, localDate) }),
     weekendsIndex(weekends, { parks: everyPark, pathOf, holidays: upcoming, easterHoliday, today: localDate }),
     ...holidays.map(({ holiday, year, period, offers }) =>
       holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes: themePages, holidays: occasionPages }),

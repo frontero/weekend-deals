@@ -87,6 +87,35 @@ const details = {
 const pages = buildPages({ parks: [gulpen, hoogduin], allParks, computedAt: '2026-10-29T06:39:10.572Z', details });
 const pageAt = (path) => pages.find((page) => page.path === path);
 
+test('all parks compares country prices and availability for exactly the same weekend', () => {
+  const germanPark = { ...gulpen, code: 'D01', name: 'Duits testpark', country: 'DE', city: 'Gronau', region: '' };
+  germanPark.weekends = [
+    weekend('2026-10-30', '2026-11-02', 900, null),
+    weekend('2026-11-05', '2026-11-09', 1900, null),
+    weekend('2026-11-06', '2026-11-08', 2900, null),
+    weekend('2026-11-06', '2026-11-09', 28000, null),
+    weekend('2026-11-13', '2026-11-16', 3900, null),
+  ];
+  const computedAt = '2026-11-05T07:00:00Z';
+  const knownParks = new Map([...allParks, [germanPark.code, germanPark]]);
+  const page = buildPages({ parks: [gulpen, hoogduin, germanPark], allParks: knownParks, computedAt, details })
+    .find(({ path }) => path === '/parken');
+  const comparison = page.body.match(/<section aria-labelledby="countries"[\s\S]*?<\/section>/)[0];
+  assert.equal(page.title, 'Vakantieparken vergelijken | Prijzen per land');
+  assert.match(comparison, /6–9 november 2026<\/strong> voor 2 personen\..*inclusief verplichte toeslagen/);
+  assert.match(comparison, /href="\/weekend\/2026-11-06"/);
+  assert.match(comparison, /href="\/land\/nederland"[^>]*>Nederland<\/a>[\s\S]*?2 parken met plek[\s\S]*?€ 250/);
+  assert.match(comparison, /href="#parken-duitsland"[^>]*>Duitsland<\/a>[\s\S]*?1 park met plek[\s\S]*?€ 280/);
+  assert.match(comparison, /Denemarken<\/a>[\s\S]*?Geen prijs gevonden voor dit weekend/);
+  assert.match(page.body, /id="parken-duitsland"/);
+  assert.ok(page.body.indexOf(comparison) < page.body.indexOf('id="themes"'));
+
+  const empty = buildPages({ parks: [], allParks, computedAt, details }).find(({ path }) => path === '/parken');
+  assert.match(empty.body, /Voor de komende weekenden hebben we nog geen vergelijkbare prijzen/);
+  assert.match(empty.body, /Nederland<\/a>/);
+  assert.doesNotMatch(empty.body, /Bekijk de parken met plek voor dit weekend/);
+});
+
 test('selected park introductions describe their own facilities while preserving current prices', () => {
   const examples = [
     ['HVS', 'Vakantiepark Hoog Vaals', '/park/vakantiepark-hoog-vaals', /glijbaan van 50 meter.*12-persoonsbungalow.*Drielandenpunt/],
