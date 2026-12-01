@@ -1,5 +1,5 @@
 // A park needs this many weekends of data before its "normal" price means anything.
-const MIN_WEEKENDS_FOR_BASELINE = 4;
+export const MIN_WEEKENDS_FOR_BASELINE = 4;
 
 export function median(values) {
   if (!values.length) return null;

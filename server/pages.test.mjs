@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { shiftDays } from '../shared/weekends.mjs';
 import { addressKind, buildPages, isPagePath, serveNotFound, servePage, serveUnavailable, upcomingHolidayStays, upcomingOccasionLinks } from './pages.mjs';
 
 const weekend = (arrival, departure, priceCents, discount, extra = {}) => ({
@@ -471,7 +472,8 @@ test('serves a stored page in the site frame, a 404 page, the sitemap and robots
   const how = await serve('/zo-werkt-het');
   assert.equal(how.status, 200);
   const howText = await how.text();
-  assert.match(howText, /middelste weekendprijs[^]*minstens 20% onder de normale prijs[^]*affiliate-links/);
+  assert.match(howText, /voor hetzelfde gezelschap.*gemiddelde van de prijzen.*middelste van die weekendgemiddelden.*vanaf 4 gemeten weekenden/);
+  assert.match(howText, /minstens 20% onder de normale prijs[^]*affiliate-links/);
   assert.match(howText, /<p[^>]*><a href="\/cijfers"[^>]*>Wanneer zijn vakantieparken het goedkoopst\?<\/a> Bekijk/);
   assert.match(await (await serve('/sitemap.xml')).text(), /<loc>https:\/\/weekendjeweg.test\/zo-werkt-het<\/loc>/);
 });
@@ -522,13 +524,53 @@ test("a park's title names its town when its name does not", () => {
 test('the figures page says what the prices show, names its source and leaves out groups too small to judge', () => {
   const page = pageAt('/cijfers');
   assert.equal(page.title, 'Wanneer is een vakantiepark het goedkoopst? De cijfers');
-  // Five prices in all: no month or region has enough to name a middle.
-  assert.match(page.body, /Een weekend voor 2 personen kost in het midden €\s\d+\./);
+  // There are too few prices to compare months or regions.
+  assert.match(page.body, /Bij de gemeten parken kost een weekend voor 2 personen in het midden €\s\d+\./);
   assert.doesNotMatch(page.body, /Prijs per maand|Prijs per regio/);
   assert.match(page.body, /Hoe vaak is een weekend goedkoper dan normaal/);
   assert.match(page.body, /met een link naar <a href="\/cijfers"/);
   assert.match(page.body, /"@type":"Dataset"/);
   assert.ok(isPagePath('/cijfers'));
+});
+
+test('the figures use exact cent thresholds and count only prices with a park baseline', () => {
+  const withBaseline = { ...gulpen, baselineCents: 10000, weekends: [
+    weekend('2026-11-06', '2026-11-09', 8000, 0.2),
+    weekend('2026-11-13', '2026-11-16', 9500, 0.05),
+    weekend('2026-11-20', '2026-11-23', 9501, 0.05),
+  ] };
+  const noBaseline = { ...hoogduin, weekends: [weekend('2026-11-06', '2026-11-09', 7000, null)] };
+  const { body } = buildPages({
+    parks: [withBaseline, noBaseline], allParks, computedAt: '2026-10-29T06:39:10.572Z',
+  }).find(({ path }) => path === '/cijfers');
+  assert.match(body, /met een bekende normale prijs liggen er 67 minstens 5%.*33 van de 100 liggen er minstens 20%/);
+  assert.match(body, /omvat 3 van de gemeten prijzen/);
+  assert.match(body, /href="\/zo-werkt-het#normale-prijs"/);
+});
+
+test('figures scope the cheapest month and show overlapping regions and qualifying single-park brands', () => {
+  const compared = Array.from({ length: 4 }, (_, index) => ({
+    ...gulpen, code: `G${index}`, name: `Gelders testpark ${index}`, region: 'Gelderland (NL)',
+    lat: index === 3 ? 51.8 : 52.1, lng: 5.8,
+  }));
+  const hof = { ...gulpen, code: 'HSN', name: 'Hof van Saksen', brand: 'hofvansaksen', region: 'Drenthe (NL)' };
+  const parks = [...compared, hof].map((park) => ({
+    ...park, weekends: Array.from({ length: 20 }, (_, index) => {
+      const arrival = shiftDays('2026-12-04', index * 7);
+      return weekend(arrival, shiftDays(arrival, 3), index < 4 ? 20000 : 30000, 0);
+    }),
+  }));
+  const built = buildPages({
+    parks, allParks: new Map(parks.map((park) => [park.code, park])), computedAt: '2026-12-01T08:00:00Z',
+  });
+  const { description, body } = built.find(({ path }) => path === '/cijfers');
+  assert.match(body, /Van de gemeten maanden is december 2026 het goedkoopst.*€\s200/);
+  assert.match(body, /4 december 2026[^<]*19 april 2027, met 100 weekendprijzen bij 5 vakantieparken/);
+  assert.match(description, /Van de gemeten maanden was december 2026 het goedkoopst/);
+  assert.match(body, /60 prijzen terug bij zowel de Veluwe als Gelderland/);
+  assert.match(body, /href="\/regio\/gelderland"[^>]*>Gelderland<\/a>[\s\S]*?80\s*<span[^>]*>4 parken/);
+  assert.match(body, /href="\/park\/hof-van-saksen"[^>]*>Hof van Saksen<\/a>[\s\S]*?20\s*<span[^>]*>1 park/);
+  assert.equal(built.some(({ path }) => path === '/aanbieder/hof-van-saksen'), false);
 });
 
 test('the last-minute page says how many parks have room and gives tips', () => {

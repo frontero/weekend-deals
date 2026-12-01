@@ -9,7 +9,7 @@ import { reasonText, verdictLabel } from '../src/lib/advice.js';
 import { brandName } from '../src/lib/brands.js';
 import { countryName, formatDay, formatEuros, formatWeekend, nights, wholeEuros } from '../src/lib/format.js';
 import { bookingBrandNote, providerHomeLinks, providerName, trackedBookingUrl } from '../src/lib/providers.js';
-import { median } from '../shared/analysis.mjs';
+import { median, MIN_WEEKENDS_FOR_BASELINE } from '../shared/analysis.mjs';
 import { parkBrand } from '../shared/brands.mjs';
 import { facilityGroups } from '../shared/facilities.mjs';
 import { distanceKm } from '../shared/geo.mjs';
@@ -1775,69 +1775,124 @@ const figuresLink = html`<a href="${FIGURES_PATH}" class="${link}">Wanneer zijn 
 const MIN_FIGURE_PRICES = 20;
 const SHOWN_REGIONS = 6;
 const monthAndYear = new Intl.DateTimeFormat('nl-NL', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-const middle = (numbers) => {
-  const sorted = [...numbers].sort((a, b) => a - b);
-  const half = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[half] : Math.round((sorted[half - 1] + sorted[half]) / 2);
-};
+
+function figureGroup(name, offers, href = null) {
+  return {
+    name,
+    href,
+    prices: offers.length,
+    parks: new Set(offers.map(({ park }) => park.code)).size,
+    cents: median(offers.map(({ weekend }) => weekend.priceCents)),
+  };
+}
+
+function figuresByBrand(offers, brands, pathOf) {
+  const withPage = new Set(brands.map(([brand]) => brand));
+  return [...Map.groupBy(offers, ({ park }) => park.brand)].map(([brand, list]) => {
+    const row = figureGroup(brandName(brand) ?? 'Onbekend parkmerk', list);
+    if (withPage.has(brand)) {
+      return { ...row, href: brandPath(brand) };
+    }
+    return { ...row, href: row.parks === 1 ? pathOf(list[0].park) : null };
+  });
+}
+
+function veluweGelderlandOverlap(regions, offers) {
+  const parksIn = new Map(regions.map(([region, list]) => [region, new Set(list.map(({ code }) => code))]));
+  const veluwe = parksIn.get('Veluwe');
+  const gelderland = parksIn.get('Gelderland');
+  if (veluwe === undefined || gelderland === undefined) {
+    return 0;
+  }
+  return offers.filter(({ park }) => veluwe.has(park.code) && gelderland.has(park.code)).length;
+}
+
+function figuresBelowNormal(offers) {
+  const comparable = offers.filter(({ park }) => (park.baselineCents ?? 0) > 0);
+  if (comparable.length === 0) {
+    return null;
+  }
+  const perHundredBelow = (percent) => {
+    const below = comparable.filter(
+      ({ park, weekend }) => weekend.priceCents * 100 <= park.baselineCents * (100 - percent),
+    ).length;
+    return Math.round(below / comparable.length * 100);
+  };
+  return {
+    count: comparable.length,
+    under: perHundredBelow(NOTEWORTHY_PERCENT),
+    deals: perHundredBelow(Math.round(DEAL_SHARE * 100)),
+  };
+}
 
 /**
  * What the collected prices say: when and where a weekend at a holiday park is cheapest. Every figure is the middle
  * (median) of the cheapest weekend prices per park, so a few dear parks do not pull it up. For whoever writes about
  * holiday parks and looks for a number to quote.
  */
-function figuresPage(weekends, { regions, brands, occasionsOf, updated, computedAt }) {
+function figuresPage(weekends, { regions, brands, pathOf, occasionsOf, updated, computedAt }) {
   const offers = weekends.flatMap((entry) => entry.offers);
-  const group = (name, list, href = null) => ({ name, href, prices: list.length, cents: list.length ? middle(list.map((offer) => offer.weekend.priceCents)) : 0 });
   const enough = (row) => row.prices >= MIN_FIGURE_PRICES;
-  const overall = group('Alle parken', offers);
+  const overall = figureGroup('Alle parken', offers);
 
   // A month counts with at least two of its weekends, so the first and last month are not judged by one weekend.
   const months = [...Map.groupBy(weekends, (entry) => entry.weekend.arrival.slice(0, 7))]
     .filter(([, list]) => list.length > 1)
-    .map(([month, list]) => group(monthAndYear.format(new Date(`${month}-01T00:00:00Z`)), list.flatMap((entry) => entry.offers)))
+    .map(([month, list]) => figureGroup(monthAndYear.format(new Date(`${month}-01T00:00:00Z`)), list.flatMap((entry) => entry.offers)))
     .filter(enough);
   const byPrice = [...months].sort((a, b) => a.cents - b.cents);
   const [cheapMonth, dearMonth] = [byPrice[0], byPrice.at(-1)];
-  const monthsDiffer = cheapMonth && dearMonth && cheapMonth !== dearMonth;
+  const monthsDiffer = cheapMonth?.cents < dearMonth?.cents;
 
   const kindOf = (weekend) => {
     const labels = occasionsOf(weekend).map((occasion) => occasion.label ?? '');
     return labels.some((label) => /vakantie/i.test(label)) ? 'school' : labels.length ? 'special' : 'plain';
   };
   const kinds = Map.groupBy(offers, (offer) => kindOf(offer.weekend));
-  const plain = group('Gewoon weekend', kinds.get('plain') ?? []);
-  const school = group('Weekend in een schoolvakantie', kinds.get('school') ?? []);
-  const occasions = [plain, group('Weekend met een feestdag of bijzondere dag', kinds.get('special') ?? []), school].filter(enough);
+  const plain = figureGroup('Gewoon weekend', kinds.get('plain') ?? []);
+  const school = figureGroup('Weekend in een schoolvakantie', kinds.get('school') ?? []);
+  const occasions = [plain, figureGroup('Weekend met een feestdag of bijzondere dag', kinds.get('special') ?? []), school].filter(enough);
 
   const inList = (list) => {
     const codes = new Set(list.map((park) => park.code));
     return offers.filter((offer) => codes.has(offer.park.code));
   };
   const cheapestFirst = (a, b) => a.cents - b.cents;
-  const regionRows = regions.map(([region, list]) => group(region, inList(list), regionPath(region))).filter(enough).sort(cheapestFirst);
-  const brandRows = brands.map(([brand, list]) => group(brandName(brand), inList(list), brandPath(brand))).filter(enough).sort(cheapestFirst);
+  const regionRows = regions.map(([region, list]) => figureGroup(region, inList(list), regionPath(region))).filter(enough).sort(cheapestFirst);
+  const brandRows = figuresByBrand(offers, brands, pathOf).filter(enough).sort(cheapestFirst);
   const shownRegions = regionRows.length > SHOWN_REGIONS * 2 ? [...regionRows.slice(0, SHOWN_REGIONS), ...regionRows.slice(-SHOWN_REGIONS)] : regionRows;
-
-  const perHundred = (number) => Math.round((number / Math.max(offers.length, 1)) * 100);
-  const under = offers.filter((offer) => discountPercent(offer.weekend) >= NOTEWORTHY_PERCENT).length;
-  const deals = offers.filter((offer) => (offer.weekend.discount ?? 0) >= DEAL_SHARE).length;
+  const overlap = shownRegions.some(({ name }) => name === 'Veluwe') && shownRegions.some(({ name }) => name === 'Gelderland')
+    ? veluweGelderlandOverlap(regions, offers)
+    : 0;
+  const unlistedBrandPrices = overall.prices - brandRows.reduce((total, row) => total + row.prices, 0);
+  const belowNormal = figuresBelowNormal(offers);
   const more = (dear, cheap) => Math.round((dear.cents / cheap.cents - 1) * 100);
-  const parkCount = new Set(offers.map((offer) => offer.park.code)).size;
-  const span = weekends.length > 0 ? `${formatDay(weekends[0].weekend.arrival)} tot en met ${formatDay(weekends.at(-1).weekend.departure)}` : '';
+  const span = weekends.length > 0
+    ? weekendRange({ arrival: weekends[0].weekend.arrival, departure: weekends.at(-1).weekend.departure })
+    : null;
 
   // The bars compare the rows of one table; the number beside each bar is what counts.
   const table = (id, first, rows) => {
     const most = Math.max(...rows.map((row) => row.cents), 1);
     const line = (row) => html`<tr class="border-b border-line last:border-0">
-      <th scope="row" class="px-4 py-2.5 font-bold">${row.href ? html`<a href="${row.href}" class="${link}">${row.name}</a>` : row.name}</th>
-      <td class="px-4 py-2.5 text-right text-base font-black">${formatEuros(row.cents)}</td>
+      <th scope="row" class="px-2 py-2.5 font-bold sm:px-4">${row.href ? html`<a href="${row.href}" class="${link}">${row.name}</a>` : row.name}</th>
+      <td class="px-2 py-2.5 text-right text-base font-black sm:px-4">${formatEuros(row.cents)}</td>
       <td class="hidden px-4 py-2.5 sm:table-cell"><div aria-hidden="true" class="h-3 rounded-r-full bg-accent" style="width:${Math.max(2, Math.round((row.cents / most) * 100))}%"></div></td>
-      <td class="px-4 py-2.5 text-right text-ink-secondary">${row.prices.toLocaleString('nl-NL')}</td>
+      <td class="px-2 py-2.5 text-right text-ink-secondary sm:px-4">
+        ${row.prices.toLocaleString('nl-NL')}
+        <span class="block text-xs">${count(row.parks, 'park', 'parken')}</span>
+      </td>
     </tr>`;
     return html`<div class="mt-4 overflow-x-auto rounded-2xl bg-surface ring-1 ring-line">
       <table class="w-full text-left text-sm" aria-labelledby="${id}">
-        <thead class="text-ink-secondary"><tr class="border-b border-line"><th scope="col" class="px-4 py-2.5 font-semibold">${first}</th><th scope="col" class="px-4 py-2.5 text-right font-semibold">Middelste prijs</th><th scope="col" class="hidden w-2/5 px-4 py-2.5 font-semibold sm:table-cell"><span class="sr-only">Vergeleken</span></th><th scope="col" class="px-4 py-2.5 text-right font-semibold">Prijzen</th></tr></thead>
+        <thead class="text-ink-secondary">
+          <tr class="border-b border-line">
+            <th scope="col" class="px-2 py-2.5 font-semibold sm:px-4">${first}</th>
+            <th scope="col" class="px-2 py-2.5 text-right font-semibold sm:px-4">Middelste prijs</th>
+            <th scope="col" class="hidden w-2/5 px-4 py-2.5 font-semibold sm:table-cell"><span class="sr-only">Vergeleken</span></th>
+            <th scope="col" class="px-2 py-2.5 text-right font-semibold sm:px-4">Prijzen</th>
+          </tr>
+        </thead>
         <tbody class="tabular-nums">${rows.map(line)}</tbody>
       </table>
     </div>`;
@@ -1846,29 +1901,31 @@ function figuresPage(weekends, { regions, brands, occasionsOf, updated, computed
     '@context': 'https://schema.org',
     '@type': 'Dataset',
     name: 'Weekendprijzen van vakantieparken',
-    description: `De middelste prijs van een weekend (vrijdag tot maandag) voor ${partyLabel(PAGE_PARTY)} op ${parkCount} vakantieparken, per maand, regio en aanbieder.`,
+    description: `De middelste prijs van een weekend (vrijdag tot maandag) voor ${partyLabel(PAGE_PARTY)} op ${overall.parks} vakantieparken, per maand, regio en parkmerk.`,
     url: `${SITE_URL}${FIGURES_PATH}`,
     dateModified: computedAt,
     creator: { '@type': 'Organization', name: SITE_NAME, url: SITE_URL },
     isAccessibleForFree: true,
   };
   const answer = monthsDiffer
-    ? `In ${cheapMonth.name}. Een weekend voor ${partyLabel(PAGE_PARTY)} kost dan in het midden ${formatEuros(cheapMonth.cents)}. In ${dearMonth.name}, de duurste maand, is dat ${formatEuros(dearMonth.cents)}: ${more(dearMonth, cheapMonth)}% meer.`
-    : `Een weekend voor ${partyLabel(PAGE_PARTY)} kost in het midden ${formatEuros(overall.cents)}.`;
-  const schoolLine = enough(school) && enough(plain) && `Een weekend in een schoolvakantie kost ${more(school, plain) >= 0 ? `${more(school, plain)}% meer` : `${-more(school, plain)}% minder`} dan een gewoon weekend.`;
+    ? `Van de gemeten maanden is ${cheapMonth.name} het goedkoopst. De middelste prijs voor ${partyLabel(PAGE_PARTY)} is dan ${formatEuros(cheapMonth.cents)}. In ${dearMonth.name} is dat ${formatEuros(dearMonth.cents)}, ${more(dearMonth, cheapMonth)}% hoger.`
+    : overall.cents === null
+      ? 'De weekendprijzen verschijnen zodra we ze hebben opgehaald.'
+      : `Bij de gemeten parken kost een weekend voor ${partyLabel(PAGE_PARTY)} in het midden ${formatEuros(overall.cents)}.`;
+  const schoolLine = enough(school) && enough(plain) && `In deze meting ligt de middelste prijs in een schoolvakantie ${more(school, plain) >= 0 ? `${more(school, plain)}% hoger` : `${-more(school, plain)}% lager`} dan in een gewoon weekend.`;
   const body = html`
     ${jsonLd(dataset)}
     ${banner(
       '📊',
       html`Wanneer is een vakantiepark het <span class="inline-block -rotate-1 rounded-2xl bg-sun px-2 text-on-sun">goedkoopst</span>?`,
       html`<p class="mt-3 max-w-3xl text-lg leading-relaxed font-semibold">${answer}</p>
-        <p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Gemeten over ${offers.length.toLocaleString('nl-NL')} weekendprijzen van ${parkCount} vakantieparken, voor de weekenden van ${span}. Bijgewerkt op ${updated}.</p>`,
+        ${span !== null && html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Prijspeiling voor ${span}, met ${overall.prices.toLocaleString('nl-NL')} weekendprijzen bij ${count(overall.parks, 'vakantiepark', 'vakantieparken')}. Bijgewerkt op ${updated}.</p>`}`,
     )}
     ${
       months.length > 1 &&
       html`<section aria-labelledby="per-month" class="mt-10">
         ${sectionTitle('per-month', '📅', 'Prijs per maand')}
-        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Een weekend van vrijdag tot maandag, drie nachten, voor ${partyLabel(PAGE_PARTY)}, inclusief toeslagen.</p>
+        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Drie nachten van vrijdag tot maandag voor ${partyLabel(PAGE_PARTY)}, inclusief verplichte toeslagen. De aankomstmaand telt. Per maand zie je voor hoeveel parken we een prijs vonden.</p>
         ${table('per-month', 'Maand', months)}
       </section>`
     }
@@ -1884,30 +1941,35 @@ function figuresPage(weekends, { regions, brands, occasionsOf, updated, computed
       shownRegions.length > 1 &&
       html`<section aria-labelledby="per-region" class="mt-10">
         ${sectionTitle('per-region', '🗺️', regionRows.length > shownRegions.length ? `De ${SHOWN_REGIONS} goedkoopste en ${SHOWN_REGIONS} duurste regio's` : 'Prijs per regio')}
-        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Goedkoopst is ${regionRows[0].name} (${formatEuros(regionRows[0].cents)}), duurst ${regionRows.at(-1).name} (${formatEuros(regionRows.at(-1).cents)}).</p>
+        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Onder de gemeten parken heeft ${regionRows[0].name} de laagste middelste prijs (${formatEuros(regionRows[0].cents)}) en ${regionRows.at(-1).name} de hoogste (${formatEuros(regionRows.at(-1).cents)}).</p>
+        <p class="mt-2 max-w-3xl text-sm text-ink-secondary">Een park kan bij een streek én een provincie meetellen. ${overlap > 0 && `Zo zie je ${count(overlap, 'prijs', 'prijzen')} terug bij zowel de Veluwe als Gelderland.`}</p>
         ${table('per-region', 'Regio', shownRegions)}
       </section>`
     }
     ${
-      brandRows.length > 1 &&
+      brandRows.length > 0 &&
       html`<section aria-labelledby="per-brand" class="mt-10">
-        ${sectionTitle('per-brand', '🏷️', 'Prijs per aanbieder')}
-        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Dit zegt niets over wat je ervoor krijgt: de parken en huisjes verschillen per aanbieder.</p>
-        ${table('per-brand', 'Aanbieder', brandRows)}
+        ${sectionTitle('per-brand', '🏷️', 'Prijs per parkmerk')}
+        <p class="mt-1 max-w-3xl text-sm text-ink-secondary">We groeperen op het merk van het park. Verschillende merken kunnen bij dezelfde boekingsaanbieder horen. De parken en beschikbare huisjes verschillen per merk.</p>
+        ${table('per-brand', 'Parkmerk', brandRows)}
+        ${unlistedBrandPrices > 0 && html`<p class="mt-2 max-w-3xl text-sm text-ink-secondary">${count(unlistedBrandPrices, 'prijs telt', 'prijzen tellen')} mee in het totaal en valt buiten deze tabel. Een parkmerk krijgt hier een rij vanaf ${MIN_FIGURE_PRICES} gemeten prijzen.</p>`}
       </section>`
     }
     <section aria-labelledby="how-often" class="mt-10">
       ${sectionTitle('how-often', '🔥', 'Hoe vaak is een weekend goedkoper dan normaal?')}
-      <p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Van elke 100 weekendprijzen liggen er ${perHundred(under)} minstens ${NOTEWORTHY_PERCENT}% onder de normale prijs van dat park. ${perHundred(deals)} van de 100 zijn minstens ${Math.round(DEAL_SHARE * 100)}% goedkoper: die noemen wij een buitenkansje. De normale prijs is de middelste weekendprijs van het park zelf.</p>
+      ${belowNormal === null
+        ? html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Deze vergelijking verschijnt zodra er weekendprijzen met een bekende normale prijs zijn.</p>`
+        : html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Van elke 100 weekendprijzen met een bekende normale prijs liggen er ${belowNormal.under} minstens ${NOTEWORTHY_PERCENT}% onder de normale prijs van hun park. ${belowNormal.deals} van de 100 liggen er minstens ${Math.round(DEAL_SHARE * 100)}% onder. Die noemen we buitenkansjes.</p>
+          <p class="mt-2 max-w-3xl text-sm text-ink-secondary">De vergelijking omvat ${belowNormal.count.toLocaleString('nl-NL')} van de gemeten prijzen. We toetsen de grens met bedragen in centen. <a href="${HOW_PATH}#normale-prijs" class="${link}">Zo berekenen we de normale prijs</a>.</p>`}
       <p class="mt-3"><a href="/last-minute" class="${chip}"><span aria-hidden="true">⏰</span> De buitenkansjes van komend weekend</a></p>
     </section>
     <section aria-labelledby="method" class="mt-10">
       ${sectionTitle('method', '🔎', 'Zo zijn de cijfers gemaakt')}
       <ul class="mt-3 max-w-3xl list-disc space-y-2 pl-5 leading-relaxed text-ink-secondary">
-        <li>Elke dag vragen we bij de aanbieders op wat elk komend weekend kost, tot ${weekends.length} weekenden vooruit. Per park telt het goedkoopste huisje dat nog vrij is.</li>
-        <li>De middelste prijs is de mediaan: de helft van de prijzen ligt eronder, de helft erboven. Een paar dure parken trekken hem dus niet omhoog.</li>
-        <li>Een groep met minder dan ${MIN_FIGURE_PRICES} prijzen laten we weg. Maanden die verder weg liggen zitten er nog niet in.</li>
-        <li>De cijfers gaan over de parken op deze site, niet over alle vakantieparken.</li>
+        <li>We vragen elke dag op wat een weekend kost. Per park en weekend telt de laatst gemeten prijs van het goedkoopste beschikbare huisje.</li>
+        <li>De middelste prijs heet de mediaan. We zetten alle prijzen in een groep van laag naar hoog en nemen het middelste bedrag. Bij een even aantal nemen we het gemiddelde van de twee middelste bedragen.</li>
+        <li>Een groep verschijnt vanaf ${MIN_FIGURE_PRICES} prijzen. Voor een maand moeten ook minstens twee weekenden zijn gemeten.</li>
+        <li>De cijfers gelden voor de parken waarvoor we in deze periode een prijs vonden.</li>
       </ul>
       <p class="mt-4 max-w-3xl rounded-2xl bg-sun-wash p-4 leading-relaxed"><strong>Deze cijfers overnemen?</strong> Dat mag, met een link naar <a href="${FIGURES_PATH}" class="${link}">parkjeweg.nl/cijfers</a> als bron. De pagina wordt na elke prijsronde bijgewerkt.</p>
       <p class="mt-3"><a href="/zo-werkt-het" class="${link}">Meer over hoe de site werkt</a></p>
@@ -1916,8 +1978,8 @@ function figuresPage(weekends, { regions, brands, occasionsOf, updated, computed
     path: FIGURES_PATH,
     title: 'Wanneer is een vakantiepark het goedkoopst? De cijfers',
     description: monthsDiffer
-      ? `Een weekend op een vakantiepark is het goedkoopst in ${cheapMonth.name}: ${formatEuros(cheapMonth.cents)} voor ${partyLabel(PAGE_PARTY)}, tegen ${formatEuros(dearMonth.cents)} in ${dearMonth.name}. Cijfers per maand, regio en aanbieder.`
-      : 'Wat een weekend op een vakantiepark kost, per maand, regio en aanbieder, uit dagelijks verzamelde prijzen.',
+      ? `Van de gemeten maanden was ${cheapMonth.name} het goedkoopst, met een middelste weekendprijs van ${formatEuros(cheapMonth.cents)} voor ${partyLabel(PAGE_PARTY)}. Bekijk prijzen per maand en regio.`
+      : 'Wat een weekend op een vakantiepark kost, per maand, regio en parkmerk, uit dagelijks verzamelde prijzen.',
     image: null,
     body: body.text,
   };
@@ -2569,7 +2631,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
     ),
     ...seasons.map(({ season, year, matching, long }) => seasonPage(season, { year, matching, long, lastKnown, pathOf, occasionsOf: details.occasionsOf, others: occasionPages })),
     lastMinutePage(weekends, { pathOf, occasionsOf: details.occasionsOf, parks: everyPark, regions, brands }),
-    figuresPage(weekends, { regions, brands, occasionsOf: details.occasionsOf, updated, computedAt }),
+    figuresPage(weekends, { regions, brands, pathOf, occasionsOf: details.occasionsOf, updated, computedAt }),
     ...everyPark.map((park) =>
       parkPage(park, {
         pathOf,
@@ -2685,20 +2747,20 @@ const howPage = () => ({
   image: null,
   body: html`<h1 class="text-3xl font-bold tracking-tight">Zo werkt het</h1>
     <div class="mt-3 max-w-2xl text-ink-secondary">
-      <p>${SITE_NAME} vergelijkt wat een weekendje weg kost bij de vakantieparken van Landal, Topparken en Molecaten. Je boekt altijd bij de aanbieder zelf.</p>
+      <p>${SITE_NAME} vergelijkt weekendprijzen die we verzamelen bij Landal, Topparken en Molecaten. Daar zitten ook andere parkmerken bij, zoals Roompot en Hof van Saksen. Je boekt bij de aanbieder die op het park vermeld staat.</p>
       <p class="mt-3 font-semibold text-ink">Je ziet hier de echte prijs van elk weekend, zoals wij die bij de aanbieder zagen. Geen "tot 40% korting" zonder dat erbij staat waarop.</p>
       <h2 class="${heading} text-ink">Waar de prijzen vandaan komen</h2>
       <ul class="${listing}">
         <li>Elke dag vragen we bij de aanbieders op wat elk komend weekend kost, van vrijdag tot maandag. Bij een prijs staat wanneer we die voor het laatst zagen.</li>
         <li>Per park tonen we het goedkoopste huisje dat nog vrij is, voor je hele gezelschap en inclusief de verplichte toeslagen. Een park zonder vrij huisje laten we dat weekend weg.</li>
-        <li>De pagina's die je via Google vindt, rekenen met ${partyLabel(PAGE_PARTY)}. Op de <a href="/" class="${link}">zoekpagina</a> stel je je eigen gezelschap in.</li>
+        <li>We rekenen standaard met ${partyLabel(PAGE_PARTY)}. Bij vergelijkingen voor een ander gezelschap staat erbij voor wie de bedragen gelden. Op de <a href="/" class="${link}">zoekpagina</a> stel je je eigen gezelschap in.</li>
         <li>Prijzen kunnen veranderen nadat wij ze zagen. De prijs bij de aanbieder geldt.</li>
       </ul>
-      <p class="mt-3">${figuresLink} Bekijk hoe de door ons gemeten weekendprijzen verschillen per maand, regio en aanbieder.</p>
+      <p class="mt-3">${figuresLink} Bekijk hoe de door ons gemeten weekendprijzen verschillen per maand, regio en parkmerk.</p>
       <h2 id="normale-prijs" class="${heading} scroll-mt-20 text-ink">Wat de gebruikelijke prijs bij een park is</h2>
-      <p class="mt-2">De normale prijs van een park is de middelste weekendprijs die we er zelf voor zagen, over het afgelopen half jaar en de komende weekenden. Het is dus geen adviesprijs van de aanbieder. Van een park waarvan we nog te weinig weekenden kennen, tonen we geen normale prijs en geen korting.</p>
+      <p class="mt-2">We berekenen de normale prijs per park en voor hetzelfde gezelschap. Voor elk gemeten weekend nemen we eerst het gemiddelde van de prijzen die we ervoor zagen. De normale prijs is de middelste van die weekendgemiddelden, over het afgelopen halfjaar en de komende weekenden. We tonen deze referentie vanaf ${MIN_WEEKENDS_FOR_BASELINE} gemeten weekenden.</p>
       <h2 class="${heading} text-ink">Wanneer iets een buitenkansje is</h2>
-      <p class="mt-2">Een weekend heet een buitenkansje als het minstens ${Math.round(DEAL_SHARE * 100)}% onder de normale prijs van dat park ligt. Een doorgestreepte prijs is altijd die normale prijs. We tellen niet af en doen niet alsof iets bijna op is.</p>
+      <p class="mt-2">Een weekend heet een buitenkansje als het minstens ${Math.round(DEAL_SHARE * 100)}% onder de normale prijs van dat park ligt. Een doorgestreepte prijs toont die referentieprijs. Een prijsdaling voor datzelfde weekend kun je zien in de prijshistorie.</p>
       <h2 class="${heading} text-ink">Hoe we geld verdienen</h2>
       <p class="mt-2">Links naar een aanbieder zijn affiliate-links: boek je via zo'n link, dan krijgen wij een vergoeding van de aanbieder. Jij betaalt niets extra. Het bepaalt niet welke parken je ziet en ook niet in welke volgorde.</p>
       <h2 class="${heading} text-ink">Meer weten</h2>
