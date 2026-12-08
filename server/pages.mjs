@@ -47,6 +47,8 @@ const SITE_NAME = 'Parkje weg';
 // Where the pages live, for the links search engines read from the structured data.
 const SITE_URL = 'https://parkjeweg.nl';
 const OVERIJSSEL_COMPARISON_ID = 'vergelijk-overijssel';
+const GERMANY_COMPARISON_ID = 'vergelijk-duitsland';
+const GERMANY_COMPARISON_SOURCE_PARKS = new Set(['BBM', 'DSD', 'KEE', 'WTL']);
 const RABBIT_HILL_COMPARISON_ID = 'rabbit-hill-miggelenberg';
 const ARDENNES_REGION_PATH = '/regio/ardennen';
 const LANDAL_ARDENNES_PATH = '/aanbieder/landal/ardennen';
@@ -1170,7 +1172,7 @@ function nextParkWeekendsSection(park, weekends) {
  * @param regionPages the regions the park belongs to that have a page, the most specific first
  * @param themes the themes with a page that list this park; `themeOf` those of a single facility, by that facility
  */
-function parkPage(park, { pathOf, nearby, today, updated, accommodations, places, weekendCount, regionPages, themes: themePages, themeOf, occasionsOf, holidayOffers = [], brandPages = [], showOverijsselComparison, rabbitHillPrices = null }) {
+function parkPage(park, { pathOf, nearby, today, updated, accommodations, places, weekendCount, regionPages, themes: themePages, themeOf, occasionsOf, holidayOffers = [], brandPages = [], showOverijsselComparison, showGermanyComparison, rabbitHillPrices = null }) {
   const name = fullName(park);
   // People search a park by its town too ("roompot breskens"): the title names it when the park's name does not.
   // As a word of its own: "Weerterbergen" does not name Weert.
@@ -1253,6 +1255,7 @@ function parkPage(park, { pathOf, nearby, today, updated, accommodations, places
     ${intro}
     ${rabbitHillPrices !== null && rabbitHillPrices}
     ${showOverijsselComparison && html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Overweeg je ook een park in een andere streek? <a href="${regionPath('Overijssel')}#${OVERIJSSEL_COMPARISON_ID}" class="${link}">Vergelijk de prijzen van vakantieparken in Overijssel voor hetzelfde weekend</a>.</p>`}
+    ${showGermanyComparison && html`<p class="mt-3 max-w-3xl leading-relaxed text-ink-secondary">Rijd je vanuit Nederland? <a href="${countryPath('DE')}#${GERMANY_COMPARISON_ID}" class="${link}">Vergelijk Duitse vakantieparken op afstand tot de grens en prijs voor hetzelfde weekend</a>.</p>`}
     ${
       todo.length > 0 &&
       html`<section aria-labelledby="todo" class="mt-10">
@@ -1541,8 +1544,8 @@ function germanyComparison(parks, { pathOf, today }) {
   const border = germanBorderComparison(rows, today);
   const weekend = border?.weekend ?? germanComparisonWeekend(parks, today);
   const regions = Map.groupBy(rows, ({ park }) => germanRegion(park));
-  const body = html`<section aria-labelledby="vergelijk-duitsland" class="mt-10">
-    ${sectionTitle('vergelijk-duitsland', '📍', 'Vergelijk Duitse vakantieparken per streek')}
+  const body = html`<section aria-labelledby="${GERMANY_COMPARISON_ID}" class="mt-10">
+    ${sectionTitle(GERMANY_COMPARISON_ID, '📍', 'Vergelijk Duitse vakantieparken per streek')}
     <p class="mt-2 max-w-3xl text-sm text-ink-secondary">De afstand is hemelsbreed gemeten tot het dichtstbijzijnde punt van de Nederlandse landgrens. Per streek staan de dichtstbijzijnde parken eerst.</p>
     ${border === null ? nearestGermanParks(rows, pathOf) : germanBrandsNearBorder(border, pathOf)}
     <table class="mt-5 w-full border-separate border-spacing-0 overflow-hidden rounded-2xl bg-surface text-sm ring-1 ring-line">
@@ -2533,6 +2536,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
       })
     : null;
   const countries = [...Map.groupBy(everyPark.filter((park) => park.country), (park) => park.country)].filter(enough).sort(bySize);
+  const hasGermanyComparison = countries.some(([country]) => country === 'DE');
 
   const brands = [...Map.groupBy(everyPark.filter((park) => park.brand), (park) => park.brand)].filter(enough).sort(bySize);
   // A brand's parks per region and country, where that is a list of its own: not the brand's whole list again, and not
@@ -2648,6 +2652,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         holidayOffers: holidayOffersOf(park),
         brandPages: brandPagesOf(park),
         showOverijsselComparison: overijssel !== null && (park.code === 'OTK' || park.code === 'TVD'),
+        showGermanyComparison: hasGermanyComparison && park.country === 'DE' && GERMANY_COMPARISON_SOURCE_PARKS.has(park.code),
         rabbitHillPrices: park.code === 'RHL' ? rabbitHillPrices : null,
       }),
     ),

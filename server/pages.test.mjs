@@ -260,6 +260,19 @@ test('Germany compares parks by region and distance with prices for the same Fri
   assert.doesNotMatch(comparison, /€ (?:99|111|123)/);
   assert.doesNotMatch(comparison, /duitse-parkmerken/);
   assert.doesNotMatch(built.find((page) => page.path === '/aanbieder/landal/duitsland').body, /vergelijk-duitsland/);
+  const comparisonLink = /<p[^>]*>Rijd je vanuit Nederland\? <a href="\/land\/duitsland#vergelijk-duitsland"[^>]*>Vergelijk Duitse vakantieparken op afstand tot de grens en prijs voor hetzelfde weekend<\/a>\.<\/p>/;
+  assert.match(comparison, /id="vergelijk-duitsland"/);
+  assert.match(built.find(({ path }) => path === '/park/bad-bentheim').body, comparisonLink);
+  assert.match(built.find(({ path }) => path === '/park/kronenburger-see').body, comparisonLink);
+  assert.doesNotMatch(built.find(({ path }) => path === '/park/eifeler-tor').body, comparisonLink);
+
+  const [kronenburgerSee, badBentheim] = parks;
+  const withoutCountryPage = buildPages({
+    parks: [kronenburgerSee, badBentheim],
+    allParks: new Map([kronenburgerSee, badBentheim].map((park) => [park.code, park])),
+    computedAt: '2026-11-05T06:00:00Z',
+  });
+  assert.doesNotMatch(withoutCountryPage.find(({ path }) => path === '/park/bad-bentheim').body, comparisonLink);
 });
 
 test('Germany compares the closest priced park of each brand for the first shared weekend within 125 km', () => {
