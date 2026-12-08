@@ -50,8 +50,10 @@ const OVERIJSSEL_COMPARISON_ID = 'vergelijk-overijssel';
 const GERMANY_COMPARISON_ID = 'vergelijk-duitsland';
 const GERMANY_COMPARISON_SOURCE_PARKS = new Set(['BBM', 'DSD', 'KEE', 'WTL']);
 const RABBIT_HILL_COMPARISON_ID = 'rabbit-hill-miggelenberg';
-const ARDENNES_REGION_PATH = '/regio/ardennen';
-const LANDAL_ARDENNES_PATH = '/aanbieder/landal/ardennen';
+const MERGED_REGIONAL_BRAND_PAGES = new Map([
+  ['/aanbieder/landal/ardennen', '/regio/ardennen'],
+  ['/aanbieder/landal/overijssel', '/regio/overijssel'],
+]);
 
 const PAGE_PATH =
   /^\/(?:parken|weekenden|park\/[a-z0-9-]+|weekend\/\d{4}-\d{2}-\d{2}|regio\/[a-z0-9-]+|thema\/[a-z0-9-]+|land\/[a-z0-9-]+|aanbieder\/[a-z0-9-]+(?:\/[a-z0-9-]+)?|feestdag\/[a-z0-9-]+|cijfers|vakantie\/[a-z0-9-]+|last-minute|privacy|zo-werkt-het|sitemap\.xml|robots\.txt)$/;
@@ -2613,9 +2615,12 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
   }
   const regions = [...regionLists].filter(enough).sort(bySize);
   const regionsWithPage = new Set(regions.map(([region]) => region));
+  const overijsselParks = regionLists.get('Overijssel') ?? [];
+  const landalInOverijssel = overijsselParks.filter(({ brand }) => brand === 'landal').length;
   const overijssel = regionsWithPage.has('Overijssel')
-    ? sameWeekendComparison(regionLists.get('Overijssel'), OVERIJSSEL_PARKS, {
+    ? sameWeekendComparison(overijsselParks, OVERIJSSEL_PARKS, {
         id: OVERIJSSEL_COMPARISON_ID, heading: 'Vergelijk vakantieparken per streek', pathOf, today: localDate, weekendCount: 2,
+        intro: landalInOverijssel === 0 ? null : `De parkenlijst op deze pagina bevat ${count(landalInOverijssel, 'Landal-park', 'Landal-parken')} in Overijssel. Vergelijk hun weekendprijzen met die van andere parken in de provincie.`,
       })
     : null;
   const countries = [...Map.groupBy(everyPark.filter((park) => park.country), (park) => park.country)].filter(enough).sort(bySize);
@@ -2638,7 +2643,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         return true;
       });
   });
-  const brandPlacePages = brandPlaces.filter(({ brand, name }) => brandPath(brand, name) !== LANDAL_ARDENNES_PATH);
+  const brandPlacePages = brandPlaces.filter(({ brand, name }) => MERGED_REGIONAL_BRAND_PAGES.has(brandPath(brand, name)) === false);
   const brandLinks = (general) =>
     brandPlacePages.filter((entry) => entry.general === general).map(({ brand, name, list }) => [brandPath(brand, name), brandName(brand), list.length, '🏷️']);
 
@@ -2788,7 +2793,7 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
         brand,
         links: brandPlaces.filter((entry) => entry.brand === brand).map(({ name, list: there }) => {
           const path = brandPath(brand, name);
-          return [path === LANDAL_ARDENNES_PATH ? ARDENNES_REGION_PATH : path, name, there.length];
+          return [MERGED_REGIONAL_BRAND_PAGES.get(path) ?? path, name, there.length];
         }),
       }),
     ),
@@ -3065,7 +3070,7 @@ export function sitemap(origin, pages) {
     html`<url><loc>${origin}${path}</loc>${computedAt && html`<lastmod>${computedAt.slice(0, 10)}</lastmod>`}</url>`;
   return html`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${[{ path: '/' }, { path: HOW_PATH }, ...pages.filter(({ path }) => path !== LANDAL_ARDENNES_PATH)].map(entry)}
+${[{ path: '/' }, { path: HOW_PATH }, ...pages.filter(({ path }) => MERGED_REGIONAL_BRAND_PAGES.has(path) === false)].map(entry)}
 </urlset>
 `.text;
 }
@@ -3080,8 +3085,9 @@ const headers = (type) => ({ 'Content-Type': `${type}; charset=utf-8`, 'Cache-Co
  */
 export async function servePage(db, request, { stylesheet }) {
   const { origin, hostname, pathname, search } = new URL(request.url);
-  if (pathname === LANDAL_ARDENNES_PATH) {
-    return Response.redirect(`${origin}${ARDENNES_REGION_PATH}${search}`, 301);
+  const mergedPath = MERGED_REGIONAL_BRAND_PAGES.get(pathname);
+  if (mergedPath !== undefined) {
+    return Response.redirect(`${origin}${mergedPath}${search}`, 301);
   }
   if (pathname === '/robots.txt') return new Response(robots(origin), { headers: headers('text/plain') });
   if (pathname === '/sitemap.xml') return new Response(sitemap(origin, await db.pagePaths()), { headers: headers('application/xml') });
@@ -3100,8 +3106,9 @@ export async function servePage(db, request, { stylesheet }) {
 export function addressKind(pathname) {
   if (pathname === '/' || pathname === '/beheer' || pathname.startsWith('/beheer/')) return 'app';
   const bare = pathname.replace(/\/+$/, '');
-  if (bare === LANDAL_ARDENNES_PATH) {
-    return { redirect: ARDENNES_REGION_PATH };
+  const mergedPath = MERGED_REGIONAL_BRAND_PAGES.get(bare);
+  if (mergedPath !== undefined) {
+    return { redirect: mergedPath };
   }
   if (bare !== pathname && (bare === '' || isPagePath(bare))) return { redirect: bare || '/' };
   return 'missing';

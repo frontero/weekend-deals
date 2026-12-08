@@ -166,10 +166,13 @@ test('Overijssel compares four selected parks on the first two weekends with mat
       weekend('2026-11-20', '2026-11-22', 9000, 0),
     ],
   });
-  const allParks = new Map(parks.map((park) => [park.code, park]));
-  const pages = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' });
+  const allParks = new Map([...parks, gulpen].map((park) => [park.code, park]));
+  const pages = buildPages({ parks: [...parks, gulpen], allParks, computedAt: '2026-11-05T08:00:00Z' });
   const page = pages.find(({ path }) => path === '/regio/overijssel');
   const comparison = page.body.match(/<section aria-labelledby="vergelijk-overijssel"[\s\S]*?<\/section>/)[0];
+  assert.match(comparison, /bevat 4 Landal-parken in Overijssel/);
+  assert.equal(pages.some(({ path, body }) => path === '/aanbieder/landal/overijssel' || body.includes('href="/aanbieder/landal/overijssel"')), false);
+  assert.match(pages.find(({ path }) => path === '/aanbieder/landal').body, /href="\/regio\/overijssel"[^>]*>[^]*?Overijssel/);
   assert.match(comparison, /Twee weekenden van vrijdag tot maandag.*2 personen, inclusief verplichte toeslagen/);
   assert.match(comparison, /Olde Kottink[\s\S]*?vr 13 nov – ma 16 nov[\s\S]*?€ 310[\s\S]*?vr 20 nov – ma 23 nov[\s\S]*?€ 380/);
   assert.doesNotMatch(comparison, /vr 6 nov|€ 99/);
@@ -467,7 +470,8 @@ test('serves a stored page in the site frame, a 404 page, the sitemap and robots
   const stored = pageAt('/parken');
   const db = {
     page: async (path) => (path === '/parken' ? stored : null),
-    pagePaths: async () => ['/parken', '/aanbieder/landal/ardennen'].map((path) => ({ path, computedAt: '2026-10-29T06:39:10.572Z' })),
+    pagePaths: async () => ['/parken', '/regio/overijssel', '/aanbieder/landal/ardennen', '/aanbieder/landal/overijssel']
+      .map((path) => ({ path, computedAt: '2026-10-29T06:39:10.572Z' })),
   };
   const serve = (path) => servePage(db, new Request(`https://weekendjeweg.test${path}`), { stylesheet: '/assets/index-abc.css' });
 
@@ -484,14 +488,18 @@ test('serves a stored page in the site frame, a 404 page, the sitemap and robots
   assert.match(text, /add\('read', 'half'\)[^]*replace\(\/\[\^\\p\{L\}/, 'the counting script, with its regular expression intact');
 
   assert.equal((await serve('/park/weg')).status, 404);
-  const moved = await serve('/aanbieder/landal/ardennen?utm_source=test');
-  assert.equal(moved.status, 301);
-  assert.equal(moved.headers.get('Location'), 'https://weekendjeweg.test/regio/ardennen?utm_source=test');
+  for (const region of ['ardennen', 'overijssel']) {
+    const moved = await serve(`/aanbieder/landal/${region}?utm_source=test`);
+    assert.equal(moved.status, 301);
+    assert.equal(moved.headers.get('Location'), `https://weekendjeweg.test/regio/${region}?utm_source=test`);
+  }
   const privacy = await (await serve('/privacy')).text();
   assert.match(privacy, /niet je IP-adres/);
   assert.match(privacy, /mailto:contact@weekendjeweg.test/);
-  assert.match(await (await serve('/sitemap.xml')).text(), /<loc>https:\/\/weekendjeweg.test\/parken<\/loc><lastmod>2026-10-29<\/lastmod>/);
-  assert.doesNotMatch(await (await serve('/sitemap.xml')).text(), /\/aanbieder\/landal\/ardennen/);
+  const sitemap = await (await serve('/sitemap.xml')).text();
+  assert.match(sitemap, /<loc>https:\/\/weekendjeweg.test\/parken<\/loc><lastmod>2026-10-29<\/lastmod>/);
+  assert.match(sitemap, /<loc>https:\/\/weekendjeweg.test\/regio\/overijssel<\/loc>/);
+  assert.doesNotMatch(sitemap, /\/aanbieder\/landal\/(?:ardennen|overijssel)/);
   assert.match(await (await serve('/robots.txt')).text(), /Disallow: \/api\//);
   const how = await serve('/zo-werkt-het');
   assert.equal(how.status, 200);
@@ -1129,6 +1137,7 @@ test('an address without a file is the app, a page with a slash too many, or not
   assert.equal(addressKind('/beheer/seo'), 'app');
   assert.deepEqual(addressKind('/weekenden/'), { redirect: '/weekenden' });
   assert.deepEqual(addressKind('/aanbieder/landal/ardennen/'), { redirect: '/regio/ardennen' });
+  assert.deepEqual(addressKind('/aanbieder/landal/overijssel//'), { redirect: '/regio/overijssel' });
   assert.deepEqual(addressKind('/park/vakantiepark-gulpen//'), { redirect: '/park/vakantiepark-gulpen' });
   assert.equal(addressKind('/bestaat-niet'), 'missing');
   assert.equal(addressKind('/bestaat-niet/'), 'missing');
