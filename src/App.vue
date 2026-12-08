@@ -318,7 +318,12 @@ const isScanning = computed(() => overview.value?.scan.running ?? false);
           <span class="inline-block -rotate-1 rounded-3xl bg-sun px-2 text-on-sun">weekendje weg</span>
         </h1>
         <p class="mt-2 max-w-2xl text-sm font-semibold text-ink-secondary sm:text-base">
-          <span class="sm:hidden">Vergelijk totaalprijzen.{{ ' ' }}</span>
+          <a
+            class="mr-3 inline-flex min-h-6 items-center font-bold text-accent hover:underline sm:hidden"
+            href="/cijfers"
+          >
+            Prijspeiling per maand
+          </a>
           <span class="hidden sm:inline">
             Vergelijk totaalprijzen voor vrijdag tot maandag bij Landal, Topparken, Molecaten en andere aanbieders.
             Je ziet welke weekenden minder kosten dan gebruikelijk bij het park.
@@ -326,6 +331,12 @@ const isScanning = computed(() => overview.value?.scan.running ?? false);
           </span>
           <a href="/zo-werkt-het" class="inline-flex min-h-6 items-center font-bold text-accent hover:underline">Zo werkt het</a>
           <a href="/last-minute" class="ml-3 inline-flex min-h-6 items-center font-bold text-accent hover:underline sm:hidden">Last minute</a>
+          <a
+            class="ml-3 hidden min-h-6 items-center font-bold text-accent hover:underline sm:inline-flex"
+            href="/cijfers"
+          >
+            Wanneer zijn vakantieparken het goedkoopst?
+          </a>
         </p>
         <nav aria-label="Vakanties uitgelicht" class="mt-2 flex flex-wrap gap-1.5 text-xs sm:gap-2 sm:text-sm">
           <a

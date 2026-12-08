@@ -461,6 +461,8 @@ const updatedAt = new Intl.DateTimeFormat('nl-NL', {
   timeZone: 'Europe/Amsterdam',
 });
 const day = (isoDate) => new Date(`${isoDate}T00:00:00Z`);
+const isStandardWeekend = ({ arrival, departure }) =>
+  day(arrival).getUTCDay() === FRIDAY && departure === shiftDays(arrival, 3);
 /** When a price was last seen at its provider, as a small line under it; nothing for a price without a time. */
 const checkedLine = (offer) =>
   offer?.observedAt && html`<p class="text-xs text-ink-muted">Prijs gecontroleerd op ${updatedAt.format(new Date(offer.observedAt))}</p>`;
@@ -947,14 +949,14 @@ function parkCard(park, { pathOf, source, party = PAGE_PARTY, showStay = false, 
 }
 
 /** One park's offer for one weekend as a card: the weekend and last-minute pages. */
-const offerCard = ({ park, weekend: offer }, { pathOf, source, bookingTrigger = false }) =>
+const offerCard = ({ park, weekend: offer }, { pathOf, source, bookingTrigger = false, showNormalPrice = true }) =>
   html`<li class="${card} flex flex-col transition hover:-translate-y-0.5 hover:shadow-lg">
     <div class="relative">${park.imageUrl && photo(park.imageUrl, fullName(park))}${photoSticker(offer)}${popularBadge(park, 'absolute top-3 right-3 shadow-sm')}</div>
     <div class="flex flex-1 flex-col gap-2 p-4">
       <a href="${pathOf(park)}" class="text-lg font-extrabold hover:underline">${fullName(park)}</a>
       <span class="text-sm text-ink-secondary"><span aria-hidden="true">📍</span> ${placeOf(park)}</span>
       <p ${bookingTrigger && new Html('data-last-minute-offer')} class="mt-auto text-3xl font-black tabular-nums">${formatEuros(offer.priceCents)}</p>
-      ${priceComparison(park)}
+      ${showNormalPrice && priceComparison(park)}
       ${checkedLine(offer)}
       ${offer.weather && html`<p>${weatherChip(offer.weather)}</p>`}
       ${bookingExplanation(park)}
@@ -1348,6 +1350,9 @@ function weekendPage(weekend, offers, { pathOf, previous, next, updated, themes,
   const from = formatEuros(sorted[0].weekend.priceCents);
   const dealCount = deals.length === 1 ? '1 park is' : `${deals.length} parken zijn`;
   const appLink = `/?${new URLSearchParams({ from: weekend.arrival, to: weekend.arrival, minDiscountPercent: '0' })}`;
+  const holidayLinks = holidays.map((holiday) => holiday.slug === EASTER_SLUG && isStandardWeekend(weekend)
+    ? holidayChip({ ...holiday, heading: 'Vakantiehuis met Pasen · 4 nachten' })
+    : holidayChip(holiday));
   const sunny = offers.filter((offer) => offer.weekend.weather).length;
   const fireworksFree = occasions.some((occasion) => occasion.label === 'Oud en nieuw') && themes.find((theme) => theme.slug === 'vuurwerkvrij');
   // Per theme the cheapest park that has it this weekend and is not named for another theme yet.
@@ -1371,7 +1376,7 @@ function weekendPage(weekend, offers, { pathOf, previous, next, updated, themes,
       <h1 class="text-3xl font-black tracking-tight sm:text-5xl">Weekendje weg <span class="inline-block -rotate-1 rounded-2xl bg-sun px-2 text-on-sun">${range}</span></h1>
       <p class="mt-3 max-w-2xl font-semibold text-ink-secondary">${count(offers.length, 'vakantiepark heeft', 'vakantieparken hebben')} nog plek van ${formatWeekend(weekend)} voor ${partyLabel(PAGE_PARTY)}, vanaf ${from}. ${deals.length > 0 && `${dealCount} minstens ${Math.round(DEAL_SHARE * 100)}% goedkoper dan normaal.`}</p>
       ${occasions.length > 0 && html`<p class="mt-4 flex flex-wrap items-center gap-2">${occasionChips(occasions, 'bg-surface')} <span class="font-semibold">${occasions.map((occasion) => occasion.text).join(' ')}</span>${fireworksFree && html` <a href="${themePath(fireworksFree)}" class="${link}">Vuurwerkvrije parken</a>`}</p>`}
-      ${holidays.length > 0 && html`<p class="mt-4 flex flex-wrap gap-2">${holidays.map(holidayChip)}</p>`}
+      ${holidayLinks.length > 0 && html`<p class="mt-4 flex flex-wrap gap-2">${holidayLinks}</p>`}
       ${sunny > 0 && html`<p class="mt-3 flex flex-wrap items-center gap-2">${weatherChip({ maxTemp: Math.max(...offers.filter((offer) => offer.weekend.weather).map((offer) => offer.weekend.weather.maxTemp)) })} <span class="font-semibold">Bij ${count(sunny, 'park', 'parken')} wordt het een zonnig en droog weekend.</span> <span class="text-xs text-ink-muted">${WEATHER_CREDIT}</span></p>`}
     </div>
     ${
@@ -1589,7 +1594,8 @@ function comparisonWeekends(parks, today) {
   const available = new Map();
   for (const park of parks) {
     for (const weekend of park.weekends) {
-      if (weekend.arrival <= today || day(weekend.arrival).getUTCDay() !== FRIDAY || weekend.departure !== shiftDays(weekend.arrival, 3)) {
+      if (weekend.arrival <= today || isStandardWeekend(weekend) === false
+        || Number.isFinite(weekend.priceCents) === false || weekend.priceCents <= 0) {
         continue;
       }
       const entry = available.get(weekend.arrival) ?? { weekend, prices: new Map() };
@@ -1618,6 +1624,41 @@ function parkComparisonPrice(entry, park) {
   return price === undefined ? 'Geen prijs gevonden' : formatEuros(price);
 }
 
+function overijsselWeekendCard({ weekend, prices }, byPrice, pathOf) {
+  const choices = [
+    ['Laagste totaalprijs', byPrice[0]],
+    ['Aan het water', byPrice.find((park) => park.facilities.includes('water'))],
+    ['Met binnenzwembad', byPrice.find((park) => park.facilities.some((id) => id === 'overdekt-zwembad' || id === 'zwemparadijs'))],
+  ];
+  return html`<li class="rounded-2xl bg-surface p-4 ring-1 ring-line">
+    <h4 class="font-extrabold">${formatWeekend(weekend)}</h4>
+    <dl class="mt-2 divide-y divide-line">
+      ${choices.map(([label, park]) => html`<div class="py-2">
+        <dt class="text-sm font-bold text-ink-secondary">${label}</dt>
+        <dd class="flex items-start justify-between gap-2">${park === undefined ? 'Geen prijs gevonden' : html`
+          <a href="${pathOf(park)}" class="${link}">${fullName(park)}</a>
+          <strong class="shrink-0 tabular-nums">${formatEuros(prices.get(park.code))}</strong>`}</dd>
+      </div>`)}
+    </dl>
+  </li>`;
+}
+
+function overijsselWeekendChoices(parks, selected, { today, pathOf }) {
+  const dates = new Set(selected.map(({ weekend }) => weekend.arrival));
+  const weekends = comparisonWeekends(parks, today).filter(({ weekend }) => dates.has(weekend.arrival));
+  if (weekends.length === 0) {
+    return '';
+  }
+  const cards = weekends.map((entry) => {
+    const { prices } = entry;
+    const byPrice = parks.filter(({ code }) => prices.has(code)).sort((first, second) => prices.get(first.code) - prices.get(second.code));
+    return overijsselWeekendCard(entry, byPrice, pathOf);
+  });
+  return html`<h3 id="overijssel-weekendkeuzes" class="mt-6 text-lg font-extrabold">Kies op prijs of voorzieningen</h3>
+    <p class="mt-1 text-sm text-ink-secondary">Per weekend de laagste gemeten totaalprijs in Overijssel en de goedkoopste parken met de genoemde voorziening, voor ${partyLabel(PAGE_PARTY)}.</p>
+    <ul class="mt-3 grid gap-3 sm:grid-cols-2" aria-labelledby="overijssel-weekendkeuzes">${cards}</ul>`;
+}
+
 function sameWeekendComparison(parks, selection, { id, heading, pathOf, today, intro = null, weekendCount = 1 }) {
   const byCode = new Map(parks.map((park) => [park.code, park]));
   const choices = selection.filter(({ code }) => byCode.has(code)).map((choice) => ({ ...choice, park: byCode.get(choice.code) }));
@@ -1635,6 +1676,7 @@ function sameWeekendComparison(parks, selection, { id, heading, pathOf, today, i
       ? 'Voor deze selectie hebben we nog geen weekendprijs gevonden.'
       : selected.length === 1 ? `${formatWeekend(selected[0].weekend)}. ${priceNote}` : `Twee weekenden van vrijdag tot maandag. ${priceNote}`}</p>
     <ul class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">${choices.map((choice) => comparisonParkCard(choice, pathOf, selected))}</ul>
+    ${id === OVERIJSSEL_COMPARISON_ID && overijsselWeekendChoices(parks, selected, { today, pathOf })}
   </section>` };
 }
 
@@ -1789,6 +1831,30 @@ function figureGroup(name, offers, href = null) {
   };
 }
 
+function figuresForSameParks(months) {
+  if (months.length < 2) {
+    return [];
+  }
+  const byMonth = months.map(({ name, offers }) => ({
+    name,
+    byPark: Map.groupBy(offers, ({ park }) => park.code),
+  }));
+  const codes = [...byMonth[0].byPark.keys()].filter((code) => byMonth.every(({ byPark }) => byPark.has(code)));
+  if (codes.length === 0) {
+    return [];
+  }
+  const rows = byMonth.map(({ name, byPark }) => {
+    const offers = codes.map((code) => byPark.get(code));
+    return {
+      name,
+      parks: codes.length,
+      prices: offers.reduce((total, list) => total + list.length, 0),
+      cents: median(offers.map((list) => median(list.map(({ weekend }) => weekend.priceCents)))),
+    };
+  });
+  return rows.every(({ prices }) => prices >= MIN_FIGURE_PRICES) ? rows : [];
+}
+
 function figuresByBrand(offers, brands, pathOf) {
   const withPage = new Set(brands.map(([brand]) => brand));
   return [...Map.groupBy(offers, ({ park }) => park.brand)].map(([brand, list]) => {
@@ -1841,8 +1907,12 @@ function figuresPage(weekends, { regions, brands, pathOf, occasionsOf, updated, 
   // A month counts with at least two of its weekends, so the first and last month are not judged by one weekend.
   const months = [...Map.groupBy(weekends, (entry) => entry.weekend.arrival.slice(0, 7))]
     .filter(([, list]) => list.length > 1)
-    .map(([month, list]) => figureGroup(monthAndYear.format(new Date(`${month}-01T00:00:00Z`)), list.flatMap((entry) => entry.offers)))
+    .map(([month, list]) => {
+      const monthOffers = list.flatMap((entry) => entry.offers);
+      return { ...figureGroup(monthAndYear.format(new Date(`${month}-01T00:00:00Z`)), monthOffers), offers: monthOffers };
+    })
     .filter(enough);
+  const sameParks = figuresForSameParks(months);
   const byPrice = [...months].sort((a, b) => a.cents - b.cents);
   const [cheapMonth, dearMonth] = [byPrice[0], byPrice.at(-1)];
   const monthsDiffer = cheapMonth?.cents < dearMonth?.cents;
@@ -1930,6 +2000,9 @@ function figuresPage(weekends, { regions, brands, pathOf, occasionsOf, updated, 
         ${sectionTitle('per-month', '📅', 'Prijs per maand')}
         <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Drie nachten van vrijdag tot maandag voor ${partyLabel(PAGE_PARTY)}, inclusief verplichte toeslagen. De aankomstmaand telt. Per maand zie je voor hoeveel parken we een prijs vonden.</p>
         ${table('per-month', 'Maand', months)}
+        ${sameParks.length > 0 && html`<h3 id="zelfde-parken" class="mt-6 text-lg font-extrabold">Maandprijzen bij dezelfde parken</h3>
+          <p class="mt-1 max-w-3xl text-sm text-ink-secondary">Hier tellen alleen de ${sameParks[0].parks} vakantieparken mee waarvoor we in elke getoonde maand een prijs vonden. We bepalen eerst per park de middelste weekendprijs van de maand. Daarna nemen we de middelste van die parkprijzen, zodat elk park even zwaar meetelt. De beschikbare huisjes kunnen per datum verschillen.</p>
+          ${table('zelfde-parken', 'Maand', sameParks)}`}
       </section>`
     }
     ${
@@ -2126,6 +2199,13 @@ function occasionAlternative(message, path, label) {
   return html`<p class="mt-5 text-sm text-ink-secondary">${message} <a class="${link}" href="${path}">${label}</a>.</p>`;
 }
 
+function easterStayChoices(period, shortStay) {
+  return html`<nav aria-label="Verblijfsduur met Pasen" class="mt-4 flex flex-wrap items-center gap-2">
+    <span aria-current="page" class="inline-flex rounded-full bg-accent-wash px-4 py-2 text-sm font-bold text-accent">4 nachten · ${weekendRange(period)}</span>
+    <a class="${chip}" href="${weekendPath(shortStay.arrival)}">3 nachten · ${weekendRange(shortStay)}</a>
+  </nav>`;
+}
+
 /**
  * A holiday's page: the stay the parks rent out for its coming date, every park with room cheapest first. Before that
  * stay's prices are in, or when no park has room, it says so and keeps its address.
@@ -2133,7 +2213,7 @@ function occasionAlternative(message, path, label) {
  * @param offers [{ park, weekend }] for that stay, or null when the rounds have not looked yet
  * @param lastKnown the last weekend the rounds look ahead to
  */
-function holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes, holidays }) {
+function holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes, holidays, shortStay }) {
   const sorted = [...(offers ?? [])].sort((a, b) => a.weekend.priceCents - b.weekend.priceCents);
   const asParks = sorted.map(({ park, weekend }) => ({ ...park, weekends: [weekend] }));
   const from = sorted.length > 0 && formatEuros(sorted[0].weekend.priceCents);
@@ -2146,7 +2226,7 @@ function holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes,
   const when = `${formatWeekend(period)}, ${nights(period)} nachten`;
   const theme = holiday.theme && THEMES.find((candidate) => candidate.slug === holiday.theme);
   const quiet = theme ? sorted.filter(({ park }) => fitsTheme(theme, park)) : [];
-  const usual = nights(period) === 3 && day(period.arrival).getUTCDay() === FRIDAY;
+  const usual = isStandardWeekend(period);
 
   let status;
   if (sorted.length) status = `${count(sorted.length, 'vakantiepark heeft', 'vakantieparken hebben')} nog plek ${holiday.stayName} (${when}) voor ${partyLabel(PAGE_PARTY)}, vanaf ${from}.`;
@@ -2170,11 +2250,14 @@ function holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes,
     theme && themes.includes(theme) && [themePath(theme), themeIcon(theme), theme.name],
     ['/weekenden', '📅', 'Alle weekenden'],
   ].filter(Boolean);
-  const cards = (list) => html`<ul class="mt-4 grid gap-5 sm:grid-cols-3">${list.slice(0, TOP_DEALS).map((offer) => offerCard(offer, { pathOf, source: 'feestdagpagina' }))}</ul>`;
+  const cards = (list) => html`<ul class="mt-4 grid gap-5 sm:grid-cols-3">${list.slice(0, TOP_DEALS).map((offer) =>
+    offerCard(offer, { pathOf, source: 'feestdagpagina', showNormalPrice: isEaster === false }),
+  )}</ul>`;
 
   const body = html`
     ${breadcrumb(name, ['/weekenden', 'Alle weekenden'])}
     <div class="mt-3">${occasionBanner(holiday, { year, status: sentences.join(' '), summary })}</div>
+    ${isEaster && shortStay !== null && easterStayChoices(period, shortStay)}
     ${alternate}
     ${byCountry}
     ${sorted.length > 0 && html`<section aria-labelledby="cheapest" class="mt-10">${sectionTitle('cheapest', holiday.emoji, 'Het goedkoopst')}${cards(sorted)}</section>`}
@@ -2626,12 +2709,15 @@ export function buildPages({ parks, allParks, computedAt, details: given = {} })
   ];
   const lastKnown = weekends.at(-1)?.weekend;
   const easterHoliday = holidays.find(({ holiday }) => holiday.slug === EASTER_SLUG);
+  const easterWeekend = weekends.find(({ weekend }) =>
+    weekend.arrival === easterHoliday.period.arrival && isStandardWeekend(weekend),
+  )?.weekend ?? null;
 
   return [
     parksIndex(everyPark, { pathOf, regions, themes, countries, brands, holidays: upcoming, weekend: nextCountryWeekend(weekends, localDate) }),
     weekendsIndex(weekends, { parks: everyPark, pathOf, holidays: upcoming, easterHoliday, today: localDate }),
     ...holidays.map(({ holiday, year, period, offers }) =>
-      holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes: themePages, holidays: occasionPages }),
+      holidayPage(holiday, { year, period, offers, lastKnown, pathOf, themes: themePages, holidays: occasionPages, shortStay: easterWeekend }),
     ),
     ...seasons.map(({ season, year, matching, long }) => seasonPage(season, { year, matching, long, lastKnown, pathOf, occasionsOf: details.occasionsOf, others: occasionPages })),
     lastMinutePage(weekends, { pathOf, occasionsOf: details.occasionsOf, parks: everyPark, regions, brands }),

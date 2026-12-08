@@ -151,14 +151,21 @@ test('Weerterbergen explains the two names and gives families a choice near the 
 test('Overijssel compares four selected parks on the first two weekends with matching prices', () => {
   const parks = [
     { code: 'OTK', name: 'Vakantiepark Olde Kottink' },
-    { code: 'TPS', name: 'Recreatiepark De Tolplas', brand: 'roompot' },
-    { code: 'OZL', name: 'Waterstaete Ossenzijl' },
+    { code: 'TPS', name: 'Recreatiepark De Tolplas', brand: 'roompot', facilities: ['water'] },
+    { code: 'OZL', name: 'Waterstaete Ossenzijl', facilities: ['water'] },
     { code: 'TVD', name: 'Vakantiepark Twenhaarsveld' },
   ].map((park, index) => ({ ...gulpen, ...park, region: 'Overijssel (NL)', weekends: [
     weekend('2026-11-06', park.code === 'TPS' ? '2026-11-08' : '2026-11-09', 9900, 0),
     weekend('2026-11-13', '2026-11-16', (310 + index * 10) * 100, 0),
     weekend('2026-11-20', '2026-11-23', (380 - index * 10) * 100, 0),
   ] }));
+  parks.push({
+    ...parks[0], code: 'EXTRA', name: 'Ander vakantiepark in Overijssel', facilities: [],
+    weekends: [
+      weekend('2026-11-13', '2026-11-16', 28000, 0),
+      weekend('2026-11-20', '2026-11-22', 9000, 0),
+    ],
+  });
   const allParks = new Map(parks.map((park) => [park.code, park]));
   const pages = buildPages({ parks, allParks, computedAt: '2026-11-05T08:00:00Z' });
   const page = pages.find(({ path }) => path === '/regio/overijssel');
@@ -168,6 +175,10 @@ test('Overijssel compares four selected parks on the first two weekends with mat
   assert.doesNotMatch(comparison, /vr 6 nov|€ 99/);
   assert.match(comparison, /Twente[\s\S]*Olde Kottink[\s\S]*€ 310[\s\S]*Twente en Salland[\s\S]*href="\/park\/recreatiepark-de-tolplas"[^>]*>Roompot Recreatiepark De Tolplas<\/a>[\s\S]*Hoge Hexel[\s\S]*€ 320/);
   assert.match(comparison, /Weerribben-Wieden[\s\S]*Waterstaete Ossenzijl[\s\S]*€ 330[\s\S]*Sallandse Heuvelrug[\s\S]*Twenhaarsveld[\s\S]*€ 340/);
+  assert.match(comparison, /Kies op prijs of voorzieningen[\s\S]*Laagste totaalprijs[\s\S]*?Ander vakantiepark in Overijssel[\s\S]*?€ 280/);
+  assert.match(comparison, /Aan het water[\s\S]*?De Tolplas[\s\S]*?€ 320/);
+  assert.match(comparison, /Met binnenzwembad[\s\S]*?Olde Kottink[\s\S]*?€ 310/);
+  assert.doesNotMatch(comparison, /€ 90\b/);
   assert.ok(page.body.indexOf('id="vergelijk-overijssel"') < page.body.indexOf('data-sort-controls'));
   const priceLink = /<p[^>]*>Overweeg je ook een park in een andere streek\? <a href="\/regio\/overijssel#vergelijk-overijssel"[^>]*>Vergelijk de prijzen van vakantieparken in Overijssel voor hetzelfde weekend<\/a>\.<\/p>/;
   for (const path of ['/park/vakantiepark-olde-kottink', '/park/vakantiepark-twenhaarsveld']) {
@@ -586,6 +597,30 @@ test('figures scope the cheapest month and show overlapping regions and qualifyi
   assert.equal(built.some(({ path }) => path === '/aanbieder/hof-van-saksen'), false);
 });
 
+test('matched price figures exclude parks missing in either month and give each remaining park equal weight', () => {
+  const prices = (arrival, amounts) => amounts.map((priceCents, index) => {
+    const friday = shiftDays(arrival, index * 7);
+    return weekend(friday, shiftDays(friday, 3), priceCents, 0);
+  });
+  const parks = Array.from({ length: 10 }, (_, index) => ({
+    ...gulpen,
+    code: `G${index}`,
+    name: `Park ${index}`,
+    weekends: [
+      ...prices('2027-01-08', index < 5 ? [20000, 20000, 20000, 20000] : [40000, 40000]),
+      ...prices('2027-05-07', [50000, 50000]),
+    ],
+  }));
+  parks.push({ ...hoogduin, weekends: prices('2027-01-08', [1000, 1000]) });
+  const { body } = buildPages({
+    parks, allParks: new Map(parks.map((park) => [park.code, park])), computedAt: '2026-12-01T08:00:00Z',
+  }).find(({ path }) => path === '/cijfers');
+  const matched = body.match(/<table[^>]*aria-labelledby="zelfde-parken"[\s\S]*?<\/table>/)[0];
+  assert.match(body, /alleen de 10 vakantieparken mee/);
+  assert.match(matched, /januari 2027<\/th>[\s\S]*?€ 300[\s\S]*?30\s*<span[^>]*>10 parken/);
+  assert.match(matched, /mei 2027<\/th>[\s\S]*?€ 500[\s\S]*?20\s*<span[^>]*>10 parken/);
+});
+
 test('the last-minute page says how many parks have room and gives tips', () => {
   const page = pageAt('/last-minute');
   assert.match(page.body, /Voor vr 6 nov – ma 9 nov hebben nog 2 parken plek, waarvan 1 onder zijn normale weekendprijs\. De grootste besparing is 25% bij [^.]*Gulpen/);
@@ -746,12 +781,17 @@ test('the rounds collect the stay of each coming holiday: from its eve to the Mo
 test('the Easter banner shows the dates, total price and available parks, and Alle weekenden links to it once', () => {
   const offers = [{ code: 'GPN', priceCents: 23900, bookingUrl: 'https://www.landal.nl/boeken?pasen' }];
   const holidayStays = [{ slug: 'pasen', arrival: '2027-03-26', departure: '2027-03-30', offers }];
-  const built = buildPages({ parks: [gulpen], allParks, computedAt: '2026-11-25T06:00:00.000Z', details: { ...details, holidayStays } });
+  const easterPark = { ...gulpen, weekends: [...gulpen.weekends, weekend('2027-03-26', '2027-03-29', 20900, null)] };
+  const built = buildPages({ parks: [easterPark], allParks, computedAt: '2026-11-25T06:00:00.000Z', details: { ...details, holidayStays } });
   const easter = built.find((page) => page.path === '/feestdag/pasen');
   assert.match(easter.body, /<h1[^>]*>Vakantiehuis met Pasen <span[^>]*>2027<\/span><\/h1>/);
   assert.match(easter.body, /26[^<]*30 maart 2027 · 4 nachten[^]*Vanaf €\s239 totaal[^]*Voor 2 personen, inclusief verplichte toeslagen[^]*1 vakantiepark met plek/);
   assert.match(easter.body, /href="#cheapest"[^>]*>Bekijk de goedkoopste huisjes[^]*id="cheapest"/);
   assert.match(easter.description, /Vakantiehuis met Pasen 2027\?[^]*vanaf €\s239 totaal voor 2 personen/);
+  assert.doesNotMatch(easter.body, /Gebruikelijk bij dit park|€ 209/);
+  assert.match(easter.body, /aria-current="page"[^>]*>4 nachten.*href="\/weekend\/2027-03-26">3 nachten/s);
+  const easterWeekend = built.find(({ path }) => path === '/weekend/2027-03-26');
+  assert.match(easterWeekend.body, /href="\/feestdag\/pasen"[^>]*>[^]*Vakantiehuis met Pasen · 4 nachten/);
   const weekendsBody = built.find((page) => page.path === '/weekenden').body;
   assert.equal(weekendsBody.match(/href="\/feestdag\/pasen"/g).length, 1);
   assert.match(weekendsBody, /<p[^>]*><a href="\/cijfers"[^>]*>Wanneer zijn vakantieparken het goedkoopst\?<\/a> Vergelijk/);
