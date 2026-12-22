@@ -128,7 +128,7 @@ export default {
       const options = {
         isAdmin,
         googleApiKey: env.GOOGLE_PLACES_API_KEY ?? null,
-        affiliateLinks: parseAffiliateLinks(env.AFFILIATE_LINKS),
+        affiliateLinks: { landal: env.AFFILIATE_LANDAL, ...parseAffiliateLinks(env.AFFILIATE_LINKS) },
         recordEvent,
         queryEvents,
       };

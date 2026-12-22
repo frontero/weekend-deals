@@ -22,6 +22,21 @@ export function providerOfUrl(url) {
   return domain ? PROVIDER_DOMAINS[domain] : null;
 }
 
+// TradeTracker uses a relative destination for Landal and an absolute one for Hof van Saksen.
+// The #filter fragment carries the arrival and departure dates and accommodation preferences.
+function landalDestination(page) {
+  if (page.username !== '' || page.password !== '' || page.pathname.startsWith('//')) {
+    return null;
+  }
+  if (page.origin === 'https://www.hofvansaksen.nl') {
+    return page.href;
+  }
+  if (page.origin === 'https://www.landal.nl') {
+    return page.pathname + page.search + page.hash;
+  }
+  return null;
+}
+
 /**
  * @param templates per provider, the affiliate network's deep link with `{url}` where the encoded provider page goes,
  *   e.g. { "landal": "https://network.example/c/?si=1&li=2&dl={url}" }, or `{path}` for a network that links on the
@@ -33,11 +48,15 @@ export function providerOfUrl(url) {
 export function affiliateUrl(provider, url, templates = {}, reference = '') {
   const template = templates[provider];
   if (typeof template !== 'string' || !/\{(url|path)\}/.test(template)) return url;
-  const { pathname, search } = new URL(url);
+  const page = new URL(url);
+  const destination = provider === 'landal' && template.includes('{path}') ? landalDestination(page) : page.pathname + page.search;
+  if (destination === null) {
+    return url;
+  }
   const note = reference.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50);
   return template
     .replaceAll('{url}', encodeURIComponent(url))
-    .replaceAll('{path}', encodeURIComponent(`${pathname}${search}`))
+    .replaceAll('{path}', encodeURIComponent(destination))
     .replaceAll('{ref}', note);
 }
 
