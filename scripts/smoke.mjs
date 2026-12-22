@@ -108,6 +108,26 @@ try {
     await check('the SEO page shows the recovery overview for parks and regions', () =>
       page.getByRole('heading', { name: 'Herstel van park- en regiopagina’s' }).waitFor({ timeout: TIMEOUT_MS }),
     );
+    await page.goto(`http://localhost:${PORT}/beheer/klikken`);
+    await check('affiliate comparisons load for all periods without horizontal overflow', async () => {
+      const area = page.getByRole('region', { name: 'Affiliateklikken per aanbieder' });
+      const selector = page.getByRole('combobox', { name: 'Periode', exact: true });
+      await area.waitFor({ timeout: TIMEOUT_MS });
+      for (const days of ['7', '90', '30']) {
+        const response = page.waitForResponse(r => r.url().endsWith(`/api/admin/clicks?days=${days}`), { timeout: TIMEOUT_MS });
+        await selector.selectOption(days);
+        const result = await (await response).json();
+        await area.getByRole('table', { name: 'Affiliateklikken voor Topparken' }).waitFor({ timeout: TIMEOUT_MS });
+        if (result.comparison.length !== 3 || await area.getByRole('table').count() !== 3) {
+          throw new Error('incomplete campaign overview');
+        }
+        if (await area.evaluate(element => element.scrollWidth > element.clientWidth + 1)) {
+          throw new Error('affiliate comparison overflows');
+        }
+      }
+      await area.getByText('Hoe worden klikken gefilterd en vergeleken?').click();
+      await area.getByText(/Bij 6 klikken/).waitFor({ timeout: TIMEOUT_MS });
+    });
     if (errors.length) failures.push(`${viewport.name}: errors in the page: ${[...new Set(errors)].join(' | ')}`);
     await page.close();
   }

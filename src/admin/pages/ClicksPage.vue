@@ -8,12 +8,14 @@ import StatTile from '../components/StatTile.vue';
 import { columns, countLabel } from '../lib/chart-options.js';
 import { usePalette } from '../lib/palette.js';
 import { count } from '../useRounds.js';
+import { checkedTime, providerComparison } from '../lib/click-comparison.js';
+import { shiftDays } from '../../../shared/weekends.mjs';
 
 // The clicks through to providers: what earns the site its fees. Counted by /api/go.
 const PERIODS = [7, 30, 90];
 // Where on the page a click came from, as trackedBookingUrl names it.
 const SOURCES = { kaartje: 'Knop op een kaartje', parkvenster: 'Knop in het parkvenster' };
-const DAY_MS = 24 * 60 * 60 * 1000;
+
 // TradeTracker's own words for where a booking stands.
 const STATUSES = { pending: 'In afwachting', accepted: 'Goedgekeurd', rejected: 'Afgekeurd' };
 const money = new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' });
@@ -24,37 +26,48 @@ const stats = ref(null);
 // loading, failed or ready
 const state = ref('loading');
 
+let requestNumber = 0;
 async function load() {
+  const current = ++requestNumber;
+  state.value = 'loading';
   try {
-    const response = await fetch(`/api/admin/clicks?days=${days.value}`);
-    if (!response.ok) throw new Error(`Clicks failed with ${response.status}`);
-    stats.value = await response.json();
-    state.value = 'ready';
+    const response = await fetch(`/api/admin/clicks?days=${days.value}`, { cache: 'no-store' });
+    if (response.ok === false) {
+      throw new Error(`Clicks failed with ${response.status}`);
+    }
+    const result = await response.json();
+    if (current === requestNumber) {
+      stats.value = result;
+      state.value = 'ready';
+    }
   } catch {
-    if (!stats.value) state.value = 'failed';
+    if (current === requestNumber) {
+      state.value = 'failed';
+    }
   }
 }
 watch(days, load, { immediate: true });
 
-// Every day of the period, also those without clicks.
+const comparison = computed(() => (stats.value?.comparison ?? []).map(providerComparison));
+const checked = computed(() => sales.value?.checkedAt ? 'TradeTracker gecontroleerd op ' + checkedTime(sales.value.checkedAt) : 'TradeTracker nog niet gecontroleerd');
+const period = computed(() => `${formatShortDate(stats.value.from)} t/m ${formatShortDate(stats.value.to)}`);
 const perDay = computed(() => {
   const byDay = new Map((stats.value?.days ?? []).map((row) => [row.day, row.clicks]));
   return Array.from({ length: days.value }, (_, index) => {
-    const day = new Date(Date.now() - (days.value - 1 - index) * DAY_MS).toISOString().slice(0, 10);
+    const day = shiftDays(stats.value.from, index);
     return { day, clicks: byDay.get(day) ?? 0 };
   });
 });
-const periodTotal = computed(() => perDay.value.reduce((sum, row) => sum + row.clicks, 0));
+const periodTotal = computed(() => stats.value.total.clicks);
 
 const tiles = computed(() => {
-  const today = perDay.value.at(-1)?.clicks ?? 0;
-  const top = stats.value?.providers[0];
-  const total = stats.value?.total;
+  const total = stats.value.total;
+  const affiliate = stats.value.comparison.reduce((sum, row) => sum + row.affiliate, 0);
   return [
-    { label: `Klikken, laatste ${days.value} dagen`, value: count(periodTotal.value), trend: perDay.value.map((row) => row.clicks) },
-    { label: 'Vandaag', value: count(today) },
-    { label: 'Meeste klikken naar', value: top ? providerName(top.provider) : '–', hint: top ? `${count(top.clicks)} klikken` : '' },
-    { label: 'Sinds de eerste klik', value: count(total?.clicks ?? 0), hint: total?.since ? `sinds ${formatShortDate(total.since.slice(0, 10))}` : '' },
+    { label: 'Klikken na filtering', value: count(total.clicks), trend: perDay.value.map(row => row.clicks), hint: period.value },
+    { label: 'Unieke bezoekers', value: count(total.visitors), hint: 'Per dag geteld en opgeteld' },
+    { label: 'Via affiliate-links', value: count(affiliate), hint: 'Vanaf de start per campagne' },
+    { label: 'Vandaag', value: count(perDay.value.at(-1).clicks), hint: 'Na filtering' },
   ];
 });
 
@@ -95,12 +108,10 @@ const bookings = computed(() =>
 const salesTiles = computed(() => {
   const kept = (sales.value?.transactions ?? []).filter((entry) => entry.status !== 'rejected');
   const sum = (status) => kept.filter((entry) => entry.status === status).reduce((total, entry) => total + entry.commission, 0);
-  const theirs = (sales.value?.report ?? []).reduce((total, row) => total + row.clicks, 0);
   return [
     { label: 'Boekingen', value: count(kept.length), hint: 'laatste 180 dagen, zonder afgekeurde' },
     { label: 'Commissie goedgekeurd', value: money.format(sum('accepted')) },
     { label: 'Commissie in afwachting', value: money.format(sum('pending')), hint: 'de aanbieder keurt na het verblijf' },
-    { label: 'Klikken volgens TradeTracker', value: count(theirs), hint: `laatste ${sales.value?.reportDays ?? 30} dagen` },
   ];
 });
 </script>
@@ -109,12 +120,12 @@ const salesTiles = computed(() => {
   <p v-if="state === 'loading'" class="text-ink-secondary" role="status">Laden…</p>
   <p v-else-if="state === 'failed'" class="rounded-2xl bg-warning-wash px-4 py-3 text-sm text-warning-ink" role="status">
     De klikken konden niet worden geladen.
+    <button class="font-medium underline" type="button" @click="load">Opnieuw proberen</button>
   </p>
   <div v-else class="flex flex-col gap-6">
     <div class="flex flex-wrap items-center gap-3">
       <p class="max-w-3xl flex-1 text-ink-secondary">
-        Elke klik van een bezoeker naar een aanbieder, via de gevolgde links op de site. Je eigen klikken vanuit het
-        beheer tellen niet mee.
+        Vermoedelijk menselijke klikken naar aanbieders. Bekende bots, beheerbezoeken en automatische voorvertoningen tellen niet mee.
       </p>
       <label class="flex items-center gap-2 text-sm">
         <span class="text-ink-secondary">Periode</span>
@@ -128,7 +139,61 @@ const salesTiles = computed(() => {
       <StatTile v-for="tile in tiles" :key="tile.label" v-bind="tile" />
     </section>
 
-    <ChartCard title="Klikken per dag" subtitle="Dagen volgens UTC" :table="dayChart.table" :empty="periodTotal ? '' : 'Nog geen klikken in deze periode.'">
+    <section aria-labelledby="comparison-title">
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-1">
+        <h2 id="comparison-title" class="text-lg font-semibold">Affiliateklikken per aanbieder</h2>
+        <p class="text-sm text-ink-secondary">{{ checked }}</p>
+      </div>
+      <div class="grid gap-3 xl:grid-cols-3">
+        <article
+          v-for="row in comparison"
+          :key="row.id"
+          class="min-w-0 rounded-2xl bg-surface p-4 ring-1 ring-line"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold">{{ row.name }}</h3>
+            <span :class="row.tone" class="rounded-full px-2.5 py-1 text-xs font-semibold">{{ row.label }}</span>
+          </div>
+          <p class="mt-1 text-xs text-ink-secondary">Actief sinds {{ row.since }}</p>
+          <table class="mt-3 w-full text-right text-sm tabular-nums">
+            <caption class="sr-only">Affiliateklikken voor {{ row.name }}</caption>
+            <thead class="text-ink-secondary">
+              <tr>
+                <th scope="col" class="py-2 text-left font-medium">Bron</th>
+                <th scope="col" class="font-medium">Klikken</th>
+                <th scope="col" class="font-medium">Uniek</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="border-t border-line">
+                <th scope="row" class="py-2 text-left font-medium">Parkjeweg</th>
+                <td class="font-semibold">{{ row.local }}</td>
+                <td>{{ row.visitors }}</td>
+              </tr>
+              <tr class="border-y border-line">
+                <th scope="row" class="py-2 text-left font-medium">TradeTracker</th>
+                <td class="font-semibold">{{ row.remote }}</td>
+                <td>{{ row.unique }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="mt-3 text-sm">{{ row.explanation }}</p>
+          <p v-if="row.excluded" class="mt-1 text-xs text-ink-secondary">{{ row.excluded }}</p>
+        </article>
+      </div>
+      <details class="mt-3 rounded-xl bg-surface px-4 py-3 text-sm ring-1 ring-line">
+        <summary class="cursor-pointer font-medium">Hoe worden klikken gefilterd en vergeleken?</summary>
+        <div class="mt-3 grid gap-2 text-ink-secondary">
+          <p>Parkjeweg telt elke anonieme bezoekerscode één keer per dag. De code wisselt om middernacht UTC. TradeTracker bepaalt zelf welke klikken uniek zijn.</p>
+          <p>Bij 6 klikken binnen 10 seconden of 12 binnen een minuut sluiten we alle klikken van die dagcode uit, ook bij andere aanbieders. In deze periode zijn dat {{ count(stats.total.suspicious) }} klikken.</p>
+          <p>Van de oudere verzoeken konden we er {{ count(stats.total.unverified) }} niet bevestigen via Cloudflare. Ze blijven buiten de cijfers. De telling is een schatting.</p>
+          <p>De grafieken bevatten ook directe klikken. De vergelijking begint per campagne op de activeringsdatum. Parkjeweg telt vanaf het exacte tijdstip, TradeTracker rapporteert per kalenderdag. De tijden zijn Nederlands.</p>
+          <p>Na elke prijsronde halen we TradeTracker op. Bij minstens één affiliateklik van 24 uur of ouder en nul gemelde klikken verschijnt een waarschuwing. Een streepje betekent dat gegevens ontbreken.</p>
+        </div>
+      </details>
+    </section>
+
+    <ChartCard title="Klikken per dag" subtitle="Nederlandse kalenderdagen na filtering" :table="dayChart.table" :empty="periodTotal ? '' : 'Nog geen klikken in deze periode.'">
       <EChart :option="dayChart.option" label="Klikken per dag" />
     </ChartCard>
 
@@ -165,13 +230,13 @@ const salesTiles = computed(() => {
     <section class="flex flex-col gap-4" aria-labelledby="sales-title">
       <div>
         <h2 id="sales-title" class="text-lg font-semibold">Boekingen via TradeTracker</h2>
-        <p v-if="sales" class="text-sm text-ink-secondary">Wat TradeTracker zelf registreerde. Bijgewerkt op {{ formatTimestamp(sales.checkedAt) }}.</p>
+        <p v-if="sales" class="text-sm text-ink-secondary">{{ checked }}.</p>
         <p v-else class="text-sm text-ink-secondary">
           Nog niet gekoppeld. Draai <code>scripts/setup-tradetracker.sh</code>; daarna staan hier na elke prijsronde de boekingen en de commissie.
         </p>
       </div>
       <template v-if="sales">
-        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div class="grid gap-3 sm:grid-cols-3">
           <StatTile v-for="tile in salesTiles" :key="tile.label" v-bind="tile" />
         </div>
         <p v-if="!bookings.length" class="rounded-2xl bg-surface px-4 py-3 text-sm text-ink-secondary ring-1 ring-line">Nog geen boekingen geregistreerd.</p>

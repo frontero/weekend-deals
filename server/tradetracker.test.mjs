@@ -17,7 +17,7 @@ const ANSWERS = {
     <rejectionReason xsi:nil="true"/><paidOut>false</paidOut>
     <affiliateSitesPaidOut><affiliateSites><item><affiliateSiteID>520731</affiliateSiteID><paidOut>false</paidOut></item></affiliateSites></affiliateSitesPaidOut>
   </item></conversionTransactions>`,
-  getReportCampaign: `<reportCampaign><item><campaign><ID>30138</ID><name>TopParken.nl &amp; co</name></campaign><reportData><uniqueClickCount>12</uniqueClickCount><leadCount>0</leadCount><saleCount>1</saleCount><totalCommission>14.85</totalCommission></reportData></item>
+  getReportCampaign: `<reportCampaign><item><campaign><ID>30138</ID><name>TopParken.nl &amp; co</name></campaign><reportData><overallClickCount>19</overallClickCount><uniqueClickCount>12</uniqueClickCount><leadCount>0</leadCount><saleCount>1</saleCount><totalCommission>14.85</totalCommission></reportData></item>
     <item><campaign><ID>2</ID><name>Stil</name></campaign><reportData><uniqueClickCount>0</uniqueClickCount><leadCount>0</leadCount><saleCount>0</saleCount><totalCommission>0</totalCommission></reportData></item></reportCampaign>`,
 };
 
@@ -39,7 +39,7 @@ test('reads the bookings and the report of every site, signed in once, and keeps
   assert.equal(calls[0].cookie, undefined);
   assert.ok(calls.slice(1).every((entry) => entry.cookie === 'PHPSESSID=abc123'));
   assert.match(calls[2].body, /<affiliateSiteID>520731<\/affiliateSiteID><options><registrationDateFrom>2026-05-28T10:00:00</);
-  assert.match(calls[3].body, /<dateFrom>2026-10-25<\/dateFrom><dateTo>2026-11-24<\/dateTo>/);
+  assert.match(calls[3].body, /<dateFrom>2026-11-24<\/dateFrom><dateTo>2026-11-24<\/dateTo>/);
   assert.deepEqual(saved.transactions, [
     {
       id: '901',
@@ -58,7 +58,10 @@ test('reads the bookings and the report of every site, signed in once, and keeps
       paidOut: false,
     },
   ]);
-  assert.deepEqual(saved.report, [{ campaign: 'TopParken.nl & co', clicks: 12, leads: 0, sales: 1, commission: 14.85 }]);
+  assert.deepEqual(saved.periods[30].providers, { topparken: { start: '2026-11-24', overall: 19, unique: 12 } });
+  assert.equal(saved.periods[7].from, '2026-11-18');
+  assert.equal(saved.periods[30].from, '2026-10-26');
+  assert.equal(saved.periods[90].from, '2026-08-27');
   assert.doesNotMatch(JSON.stringify(saved), /203\.0\.113/);
 });
 
@@ -88,4 +91,31 @@ test('a booking is traced to the park and the place on the site of its click', (
 test('without both the customer ID and the passphrase there is no account', () => {
   assert.equal(tradeTrackerAccount({ TRADETRACKER_CUSTOMER_ID: '1' }), null);
   assert.deepEqual(tradeTrackerAccount({ TRADETRACKER_CUSTOMER_ID: ' 1 ', TRADETRACKER_PASSPHRASE: 'abc\n' }), { customerId: '1', passphrase: 'abc' });
+});
+
+test('the 7, 30 and 90 day snapshots reuse activation dates and match by campaign ID', async () => {
+  const calls = [];
+  let snapshot;
+  const now = Date.parse('2026-12-22T11:00:00Z');
+  await updateAffiliateSales({ saveAffiliateSales: async value => { snapshot = value; } },
+    { customerId: '77', passphrase: 'key' }, { fetcher: service(calls), now });
+  assert.equal(calls.filter(c => c.operation === 'getReportCampaign').length, 3);
+  assert.equal(snapshot.periods[7].providers.topparken.start, '2026-12-16');
+  assert.equal(snapshot.periods[30].providers.topparken.start, '2026-11-24');
+  assert.equal(snapshot.periods[90].providers.landal.start, '2026-12-22');
+  assert.equal(snapshot.periods[30].providers.molecaten.overall, 0);
+  assert.equal(snapshot.periods[30].providers.topparken.overall, 19);
+});
+
+test('missing website or report does not replace the previous snapshot with zeros', async () => {
+  for (const op of ['getAffiliateSites', 'getReportCampaign']) {
+    const fetcher = async (url, options) => {
+      if (options.headers.SOAPAction.includes(op)) {
+        return new Response(envelope(op, ''));
+      }
+      return service([])(url, options);
+    };
+    await assert.rejects(updateAffiliateSales({ saveAffiliateSales: () => assert.fail('stored') },
+      { customerId: '77', passphrase: 'key' }, { fetcher, now: Date.parse('2026-12-22T11:00:00Z') }), /TradeTracker/);
+  }
 });

@@ -347,7 +347,7 @@ test('a tracked link counts the click and goes on to the provider, through its a
   const page = 'https://www.landal.nl/parken/hof-van-saksen?adults=2';
   const handle = createApiHandler(db, { affiliateLinks: { landal: 'https://network.example/c/?dl={url}' } });
   const query = new URLSearchParams({ url: page, park: 'HVS', arrival: '2026-11-13', from: 'kaartje', party: 'a2-c0' });
-  const response = await call(handle, 'GET', `/go?${query}`);
+  const response = await handle(new Request(`http://localhost/api/go?${query}`, { headers: { 'User-Agent': 'Mozilla/5.0' } }));
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('Location'), `https://network.example/c/?dl=${encodeURIComponent(page)}`);
 
@@ -376,7 +376,7 @@ test('one visitor clicking again and again makes no park popular, and clicks fro
   const db = await open('click-visitors.db');
   const handle = createApiHandler(db);
   const go = (ip, headers = {}) =>
-    handle(new Request(`http://localhost/api/go?${new URLSearchParams({ url: 'https://www.landal.nl/', park: 'HOT' })}`, { headers: { 'CF-Connecting-IP': ip, ...headers } }));
+    handle(new Request(`http://localhost/api/go?${new URLSearchParams({ url: 'https://www.landal.nl/', park: 'HOT' })}`, { headers: { 'CF-Connecting-IP': ip, 'User-Agent': 'Mozilla/5.0', ...headers } }));
   const popular = async () => [...(await db.popularParks('2000-01-01', { minimum: 5, limit: 12 }))];
 
   for (let i = 0; i < 5; i += 1) assert.equal((await go('198.51.100.1')).status, 302);

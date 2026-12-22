@@ -1,3 +1,4 @@
+import { CLICK_PERIODS, clickWindow, countsAsClick } from './clicks.mjs';
 import { groupKey as partyKey, PARTY_FIELDS, partyOf, seriesFor } from '../shared/party.mjs';
 import { cleanSearch, sendNotification, TOPIC_PATTERN } from './alerts.mjs';
 import { geocode } from './geocode.mjs';
@@ -145,11 +146,11 @@ export function createApiHandler(
       const provider = providerOfUrl(url);
       if (!provider) return json({ error: 'Not a provider link' }, 400);
       const text = (name, length) => params.get(name)?.slice(0, length) || null;
-      // Loaded by another site's page (an image, say) it is nobody's click.
-      if (request.headers.get('Sec-Fetch-Site') !== 'cross-site') {
+      const destination = affiliateUrl(provider, url, affiliateLinks, `${text('park', 64) ?? ''} ${text('from', 32) ?? ''}`);
+      if (countsAsClick(request)) {
         await visitorOf(db, request)
           .then((visitor) => {
-            if (recordEvent && countsAsVisit(request)) {
+            if (recordEvent !== null) {
               const place = { key: provider, value: text('park', 64) ?? '', path: text('from', 32) ?? '' };
               // What it cost, how far under normal and how many weeks ahead: what makes a visitor click.
               const whole = (name, least, most) => Math.max(least, Math.min(most, Math.round(Number(params.get(name)) || 0)));
@@ -159,6 +160,7 @@ export function createApiHandler(
             }
             return db.saveClick({
               provider,
+              tracking: destination === url ? 'direct' : 'affiliate',
               parkCode: text('park', 64),
               arrival: ISO_DATE.test(params.get('arrival') ?? '') ? params.get('arrival') : null,
               source: text('from', 32),
@@ -168,7 +170,7 @@ export function createApiHandler(
           })
           .catch(() => {});
       }
-      return Response.redirect(affiliateUrl(provider, url, affiliateLinks, `${text('park', 64) ?? ''} ${text('from', 32) ?? ''}`), 302);
+      return Response.redirect(destination, 302);
     },
 
     // What visitors use on the site, in batches from src/lib/track.js. A beacon reads no answer, so there is no error.
@@ -261,9 +263,17 @@ export function createApiHandler(
 
     // The clicks to providers: what earns the site its fees.
     'GET /admin/clicks': forAdmins(async (request) => {
-      const days = Math.min(365, Math.max(1, Number(new URL(request.url).searchParams.get('days')) || 30));
-      const [stats, sales, parks] = await Promise.all([db.clickStats(new Date(Date.now() - days * DAY_MS).toISOString()), db.affiliateSales(), db.parks()]);
-      return json({ ...stats, sales: sales && { ...sales, transactions: withClickOrigin(sales.transactions, [...parks.values()]) } });
+      const requested = Number(new URL(request.url).searchParams.get('days'));
+      const days = CLICK_PERIODS.includes(requested) ? requested : 30;
+      const now = Date.now();
+      const window = clickWindow(days, now);
+      const sales = await db.affiliateSales();
+      const stats = await db.clickStats(window.since, { ...window, days, sales, now });
+      if (sales === null) {
+        return json({ ...stats, sales: null });
+      }
+      const parks = sales.transactions.length > 0 ? [...(await db.parks()).values()] : [];
+      return json({ ...stats, sales: { checkedAt: sales.checkedAt, transactions: withClickOrigin(sales.transactions, parks) } });
     }),
 
     // Visitors, where they came from and what they used: the counts from POST /events, /go and the pages.

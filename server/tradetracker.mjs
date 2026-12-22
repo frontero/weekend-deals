@@ -1,3 +1,4 @@
+import { CAMPAIGNS, CLICK_PERIODS, clickDay, clickWindow } from './clicks.mjs';
 // TradeTracker's own figures for the admin's Klikken page: which clicks became a booking and what they pay. Read from
 // its affiliate web service (SOAP) with the account's customer ID and passphrase (TRADETRACKER_CUSTOMER_ID and
 // TRADETRACKER_PASSPHRASE, scripts/setup-tradetracker.sh). Node only: the rounds run it.
@@ -7,6 +8,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // A booking is assessed weeks after the stay, so the list looks back far.
 const KEPT_DAYS = 180;
 const REPORT_DAYS = 30;
+const SITE_ID = '520731';
 const MOST = 500;
 // The account may hold other sites; only this one's figures belong here.
 const SITE_HOST = 'parkjeweg.nl';
@@ -73,7 +75,13 @@ const items = (list) => (Array.isArray(list?.item) ? list.item : []);
 const amount = (value) => (value == null ? null : Number(value));
 
 /** The account's sites: the ones the reports are per. */
-export const ownSites = (sites) => sites.filter((site) => site.url.includes(SITE_HOST));
+export const ownSites = (sites) => sites.filter((site) => {
+  try {
+    return site.id === SITE_ID && new URL(site.url).hostname.replace(/^www[.]/, '') === SITE_HOST;
+  } catch {
+    return false;
+  }
+});
 
 export async function affiliateSites(session, { fetcher = fetch } = {}) {
   const { answer } = await call('getAffiliateSites', '<options><excludeInfo>true</excludeInfo></options>', { session, fetcher });
@@ -111,15 +119,20 @@ export async function conversions(session, siteId, from, { fetcher = fetch } = {
 /** Per campaign what TradeTracker itself counted between two days: its clicks, leads, sales and commission. */
 export async function campaignReport(session, siteId, from, to, { fetcher = fetch } = {}) {
   const { answer } = await call('getReportCampaign', `<affiliateSiteID>${escapeXml(siteId)}</affiliateSiteID><options><dateFrom>${from}</dateFrom><dateTo>${to}</dateTo></options>`, { session, fetcher });
+  if (Object.hasOwn(answer, 'reportCampaign') === false) {
+    throw new Error('TradeTracker returned no campaign report');
+  }
   return items(answer.reportCampaign)
     .map(({ campaign, reportData: data }) => ({
       campaign: campaign?.name ?? '',
+      id: campaign?.ID,
+      overall: amount(data?.overallClickCount),
       clicks: amount(data?.uniqueClickCount) ?? 0,
       leads: amount(data?.leadCount) ?? 0,
       sales: amount(data?.saleCount) ?? 0,
       commission: amount(data?.totalCommission) ?? 0,
     }))
-    .filter((row) => row.clicks || row.leads || row.sales || row.commission);
+    .filter((row) => row.overall || row.clicks || row.leads || row.sales || row.commission);
 }
 
 /** The key from the account, or null when the rounds have none. */
@@ -129,17 +142,42 @@ export function tradeTrackerAccount(env = process.env) {
   return customerId && passphrase ? { customerId, passphrase } : null;
 }
 
-/** Reads every site's bookings and report and stores them for the admin. Returns how many bookings it read. */
-export async function updateAffiliateSales(db, account, { fetcher = fetch, now = Date.now() } = {}) {
-  const day = (time) => new Date(time).toISOString().slice(0, 10);
-  const session = await signIn(account, { fetcher });
-  const transactions = [];
-  const report = [];
-  for (const site of ownSites(await affiliateSites(session, { fetcher }))) {
-    transactions.push(...(await conversions(session, site.id, new Date(now - KEPT_DAYS * DAY_MS).toISOString().slice(0, 19), { fetcher })));
-    report.push(...(await campaignReport(session, site.id, day(now - REPORT_DAYS * DAY_MS), day(now), { fetcher })));
+// The network reports whole dates. Reuse identical ranges across campaigns and periods.
+async function clickReports(session, siteId, now, fetcher) {
+  const ranges = new Map();
+  const periods = {};
+  for (const days of CLICK_PERIODS) {
+    const { from, to } = clickWindow(days, now);
+    const providers = {};
+    for (const [provider, campaign] of Object.entries(CAMPAIGNS)) {
+      if (Date.parse(campaign.since) > now) {
+        continue;
+      }
+      const start = [from, clickDay(campaign.since)].sort().at(-1);
+      if (ranges.has(start) === false) {
+        ranges.set(start, await campaignReport(session, siteId, start, to, { fetcher }));
+      }
+      const row = ranges.get(start).find(entry => entry.id === campaign.id);
+      providers[provider] = { start, overall: row === undefined ? 0 : row.overall, unique: row?.clicks ?? 0 };
+    }
+    periods[days] = { from, to, providers };
   }
-  await db.saveAffiliateSales({ checkedAt: new Date(now).toISOString(), reportDays: REPORT_DAYS, transactions, report });
+  return periods;
+}
+
+/** Only replace the last successful snapshot after every requested period has been read. */
+export async function updateAffiliateSales(db, account, { fetcher = fetch, now = Date.now() } = {}) {
+  const session = await signIn(account, { fetcher });
+  const [site] = ownSites(await affiliateSites(session, { fetcher }));
+  if (site === undefined) {
+    throw new Error('TradeTracker could not find the Parkjeweg site');
+  }
+  const since = new Date(now - KEPT_DAYS * DAY_MS).toISOString().slice(0, 19);
+  const transactions = await conversions(session, site.id, since, { fetcher });
+  const periods = await clickReports(session, site.id, now, fetcher);
+  // Keep the previous 30-day field for dashboards already open during rollout.
+  const report = Object.entries(periods[REPORT_DAYS].providers).map(([campaign, row]) => ({ campaign, clicks: row.unique }));
+  await db.saveAffiliateSales({ checkedAt: new Date(now).toISOString(), reportDays: REPORT_DAYS, transactions, report, periods });
   return transactions.length;
 }
 

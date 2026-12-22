@@ -1,3 +1,4 @@
+import { clickSummary } from './clicks.mjs';
 import { FEATURE_PARTIES, groupKey, STANDARD_PARTIES } from '../shared/party.mjs';
 import { clampSettings, DEFAULT_SETTINGS } from './settings.mjs';
 
@@ -173,7 +174,8 @@ const SCHEMA = `
     arrival TEXT,
     source TEXT,
     party_key TEXT,
-    visitor TEXT
+    visitor TEXT,
+    tracking TEXT
   );
   CREATE TABLE IF NOT EXISTS search_stats (
     day TEXT NOT NULL,
@@ -540,6 +542,9 @@ async function addLaterColumns(client) {
   if (!columns.includes('brand_code')) changes.push('ALTER TABLE parks ADD COLUMN brand_code TEXT');
   if (!priceColumns.includes('booking_url')) changes.push('ALTER TABLE prices ADD COLUMN booking_url TEXT');
   if (!scanChangeColumns.includes('stats')) changes.push('ALTER TABLE scan_changes ADD COLUMN stats TEXT');
+  if (clickColumns.includes('tracking') === false) {
+    changes.push('ALTER TABLE clicks ADD COLUMN tracking TEXT');
+  }
   if (!clickColumns.includes('visitor')) changes.push('ALTER TABLE clicks ADD COLUMN visitor TEXT');
   if (changes.length) await client.batch(changes, 'write');
 }
@@ -1221,10 +1226,10 @@ export async function openDatabase(client, { runMigrations = true } = {}) {
     },
 
     /** A visitor going to a provider through a tracked link; `visitor` is a code that holds for one day only. */
-    async saveClick({ provider, parkCode = null, arrival = null, source = null, partyKey = null, visitor = null }, at = new Date().toISOString()) {
+    async saveClick({ provider, parkCode = null, arrival = null, source = null, partyKey = null, visitor = null, tracking = 'direct' }, at = new Date().toISOString()) {
       await client.execute({
-        sql: `INSERT INTO clicks (at, provider, park_code, arrival, source, party_key, visitor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [at, provider, parkCode, arrival, source, partyKey, visitor],
+        sql: `INSERT INTO clicks (at, provider, park_code, arrival, source, party_key, visitor, tracking) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [at, provider, parkCode, arrival, source, partyKey, visitor, tracking],
       });
     },
 
@@ -1240,25 +1245,18 @@ export async function openDatabase(client, { runMigrations = true } = {}) {
       return rows[0]?.value ?? readSetting('clickSalt');
     },
 
-    /** Clicks since `since` per day (UTC), provider, place on the page and park, and the total ever. */
-    async clickStats(since) {
-      const [days, providers, sources, parks, total] = await client.batch(
-        [
-          { sql: `SELECT substr(at, 1, 10) AS day, COUNT(*) AS clicks FROM clicks WHERE at >= ? GROUP BY day ORDER BY day`, args: [since] },
-          { sql: `SELECT provider, COUNT(*) AS clicks FROM clicks WHERE at >= ? GROUP BY provider ORDER BY clicks DESC`, args: [since] },
-          { sql: `SELECT source, COUNT(*) AS clicks FROM clicks WHERE at >= ? GROUP BY source ORDER BY clicks DESC`, args: [since] },
-          {
-            sql: `SELECT clicks.park_code AS parkCode, parks.name, parks.provider, COUNT(*) AS clicks
-              FROM clicks LEFT JOIN parks ON parks.code = clicks.park_code
-              WHERE clicks.at >= ? AND clicks.park_code IS NOT NULL
-              GROUP BY clicks.park_code ORDER BY clicks DESC LIMIT 20`,
-            args: [since],
-          },
-          `SELECT COUNT(*) AS clicks, MIN(at) AS since FROM clicks`,
-        ],
-        'read',
-      );
-      return { days: plain(days), providers: plain(providers), sources: plain(sources), parks: plain(parks), total: plain(total)[0] };
+    /** Rows without tracking predate the bot filter. Only corroborated historical clicks are eligible. */
+    async clickStats(since, options = {}) {
+      const [verified, legacy] = await client.batch([
+        {
+          sql: `SELECT c.at, c.provider, c.source, c.park_code AS parkCode, p.name, c.visitor, c.tracking
+                FROM clicks c LEFT JOIN parks p ON p.code = c.park_code
+                WHERE c.at >= ? AND c.tracking IS NOT NULL ORDER BY c.at`,
+          args: [since],
+        },
+        { sql: 'SELECT COUNT(*) AS n FROM clicks WHERE at >= ? AND tracking IS NULL', args: [since] },
+      ], 'read');
+      return clickSummary(plain(verified), Number(legacy.rows[0].n), options);
     },
 
     /** A visitor's remark with their answer to "did you find what you were looking for". */
