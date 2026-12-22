@@ -22,19 +22,25 @@ export function providerOfUrl(url) {
   return domain ? PROVIDER_DOMAINS[domain] : null;
 }
 
-// TradeTracker uses a relative destination for Landal and an absolute one for Hof van Saksen.
-// The #filter fragment carries the arrival and departure dates and accommodation preferences.
-function landalDestination(page) {
+// TradeTracker needs the entire relative destination, including Landal's #filter or Molecaten's
+// #searchState. Hof van Saksen has its own domain and needs an absolute destination.
+function tradeTrackerDestination(provider, page) {
+  if (provider !== 'landal' && provider !== 'molecaten') {
+    return page.pathname + page.search;
+  }
   if (page.username !== '' || page.password !== '' || page.pathname.startsWith('//')) {
     return null;
   }
-  if (page.origin === 'https://www.hofvansaksen.nl') {
+  if (provider === 'landal' && page.origin === 'https://www.hofvansaksen.nl') {
     return page.href;
   }
-  if (page.origin === 'https://www.landal.nl') {
-    return page.pathname + page.search + page.hash;
+  if (page.origin !== `https://www.${provider}.nl`) {
+    return null;
   }
-  return null;
+  if (provider === 'molecaten' && /^\/tradetracker(?:\/|$)/i.test(page.pathname)) {
+    return null;
+  }
+  return page.pathname + page.search + page.hash;
 }
 
 /**
@@ -47,9 +53,10 @@ function landalDestination(page) {
  */
 export function affiliateUrl(provider, url, templates = {}, reference = '') {
   const template = templates[provider];
-  if (typeof template !== 'string' || !/\{(url|path)\}/.test(template)) return url;
-  const page = new URL(url);
-  const destination = provider === 'landal' && template.includes('{path}') ? landalDestination(page) : page.pathname + page.search;
+  if (typeof template !== 'string' || /\{(url|path)\}/.test(template) === false) {
+    return url;
+  }
+  const destination = template.includes('{path}') ? tradeTrackerDestination(provider, new URL(url)) : '';
   if (destination === null) {
     return url;
   }

@@ -31,8 +31,9 @@
   // GITHUB_DISPATCH_TOKEN.
   "triggers": { "crons": ["*/10 * * * *"] },
   "vars": {
-    // Public deeplink generated for Parkjeweg by TradeTracker. Existing AFFILIATE_LINKS overrides take precedence.
+    // Public deeplinks generated for Parkjeweg by TradeTracker. Existing AFFILIATE_LINKS overrides take precedence.
     "AFFILIATE_LANDAL": "https://tc.tradetracker.net/?c=20132&m=12&a=520731&r={ref}&u={path}",
+    "AFFILIATE_MOLECATEN": "https://www.molecaten.nl/tradetracker/?tt=2857_12_520731_{ref}&r={path}",
     "GITHUB_REPOSITORY": "frontero/weekend-deals",
     "CLOUDFLARE_ACCOUNT_ID": "d389fd8feb9ce2879148841b958456ce",
     "CLOUDFLARE_ZONE_ID": "bd699523b0ba0563f6bab5ed84fd0f39"
