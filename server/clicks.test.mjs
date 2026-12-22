@@ -89,3 +89,82 @@ test('real redirects still work for excluded visitors and the protected admin ex
   assert.equal(data.comparison.length, 3);
   client.close();
 });
+
+test('a slower sweep across all six popular cards is removed from every total but an interactive visit stays', () => {
+  const rows = [0, 7054, 10488, 21807, 33053, 49264].map((delta, index) => click(now + delta, {
+    parkCode: 'P' + index, provider: ['topparken', 'molecaten'][index] ?? 'landal', source: 'populair', tracking: 'historic',
+  }));
+  const providers = Object.fromEntries(Object.keys(CAMPAIGNS).map(key => [key, { overall: 0, unique: 0 }]));
+  const sales = { checkedAt: iso(now), periods: { 7: { from: window.from, providers } } };
+  const result = clickSummary(rows, 0, { ...window, now, days: 7, sales });
+  assert.equal(result.filtering.behavior, 6);
+  assert.equal(result.total.visitors, 0);
+  assert.equal(result.comparison.every(row => row.affiliate === 0 && row.status === 'empty'), true);
+  assert.deepEqual([result.providers, result.sources, result.parks, result.days], [[], [], [], []]);
+  assert.equal(compare(rows.slice(1)).total.clicks, 5);
+  assert.equal(compare(rows.map(r => ({ ...r, provider: 'landal' }))).total.clicks, 6);
+  assert.equal(compare(rows.map(r => ({ ...r, parkCode: 'same' }))).total.clicks, 6);
+  assert.equal(compare(rows.map(r => ({ ...r, visitor: null }))).total.clicks, 6);
+  const evidence = new Map([['hidden-code', [{ event: 'filter' }]]]);
+  assert.equal(clickSummary(rows, 0, { evidence }).total.clicks, 6);
+});
+
+test('nearby distinct page scans are filtered, repeat views and unrelated or missing activity are not', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  const db = await openDatabase(client);
+  await db.saveClick({ provider: 'landal', visitor: 'a123bcde', tracking: 'affiliate' }, iso(now));
+  const views = Array.from({ length: 30 }, (_, i) => ({
+    event: 'view', visitor: 'a123bcde', path: '/park/' + i, timestamp: iso(now - i * 1500).slice(0, 19).replace('T', ' '),
+  })).reverse();
+  const stats = queryEvents => db.clickStats(window.since, { queryEvents });
+  const scan = await stats(async () => views);
+  assert.equal(scan.total.clicks, 0);
+  assert.equal(scan.filtering.activityAvailable, true);
+  assert.equal((await stats(async () => views.slice(1))).total.clicks, 1);
+  assert.equal((await stats(async () => views.map(v => ({ ...v, path: '/' })))).total.clicks, 1);
+  assert.equal((await stats(async () => views.map(v => ({ ...v, timestamp: '2026-12-24 10:00:00' })))).total.clicks, 1);
+  assert.equal((await stats(async () => [...views, { event: 'sort', visitor: 'a123bcde' }])).total.clicks, 1);
+  const offline = await stats(async () => { throw new Error('offline'); });
+  assert.equal(offline.total.clicks, 1);
+  assert.equal(offline.filtering.activityAvailable, false);
+  assert.doesNotMatch(JSON.stringify(scan), /a123bcde/);
+  client.close();
+});
+
+test('explicit test references redirect normally but cannot affect events, totals, graphs or registration warnings', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  const db = await openDatabase(client);
+  const points = [];
+  const handler = createApiHandler(db, { isAdmin: () => true, recordEvent: point => points.push(point),
+    affiliateLinks: { topparken: 'https://www.topparken.nl/tt/?tt=30138_12_520731_{ref}&r={path}' } });
+  const params = new URLSearchParams({ url: 'https://www.topparken.nl/park', from: 'test-pjw-20261222', park: 'topparken:1534' });
+  const result = await handler(new Request('https://parkjeweg.nl/api/go?' + params, {
+    headers: { 'User-Agent': 'Mozilla/5.0', 'CF-Connecting-IP': '192.0.2.10' },
+  }));
+  assert.equal(result.status, 302);
+  assert.match(result.headers.get('Location'), /topparken-1534-test-pjw-20261222/);
+  assert.equal(points.length, 0);
+  const data = await (await handler(new Request('https://parkjeweg.nl/api/admin/clicks?days=30'))).json();
+  assert.equal(data.total.clicks, 0);
+  assert.equal(data.total.suspicious, 0);
+  assert.equal(data.tests[0].reference, 'topparken-1534-test-pjw-20261222');
+  assert.equal(data.tests[0].origin, 'Parkjeweg');
+  assert.equal(data.days.length, 0);
+  assert.equal((await db.popularParks('2000-01-01', { minimum: 1, limit: 5 })).size, 0);
+  client.close();
+});
+
+test('remote tests stay visible only in range, never unmask a missing click or trigger a warning on their own', () => {
+  const provider = 'landal';
+  const sales = {
+    checkedAt: iso(now), periods: { 7: { from: window.from, providers: { landal: { overall: 0, unique: 0 } } } },
+    tests: ['2026-12-17', '2026-12-24'].map(day => ({ day, provider, at: day + 'T09:00:00Z', reference: 'test-pjw-day', status: 'accepted' })),
+  };
+  const options = { ...window, days: 7, sales, now };
+  const empty = clickSummary([], 0, options);
+  assert.equal(empty.tests.length, 1);
+  assert.equal(empty.tests[0].origin, 'TradeTracker');
+  assert.equal(empty.comparison[0].status, 'empty');
+  const real = click(now - 90000000, { source: 'testpark' });
+  assert.equal(clickSummary([real], 0, options).comparison[0].status, 'missing');
+});

@@ -151,7 +151,7 @@ test('the admin traffic report says when it cannot read, and names the parks it 
   assert.equal(report.configured, true);
   assert.deepEqual(report.days, [{ day: '2026-11-18', visitors: 10, views: 25, clicks: 3, parkVisitors: 6, clickers: 2, suspectedBots: 0 }]);
   assert.deepEqual(report.parkNames, { HOT: 'Hof van Saksen' });
-  assert.equal(statements.length, 15);
+  assert.equal(statements.length, 16);
   assert.ok(statements.every((sql) => sql.includes(`FROM parkjeweg_events WHERE timestamp >= toDateTime('${report.since} 00:00:00')`)));
 
   const failing = createApiHandler(db, { ...admin, queryEvents: async () => Promise.reject(new Error('Analytics Engine answered 422: unknown table')) });
@@ -305,4 +305,49 @@ test('asks Analytics Engine with the read token, and fails loudly on an error', 
   assert.equal(calls[0].init.headers.Authorization, 'Bearer secret');
   assert.equal(calls[0].init.body, 'SELECT 1 FORMAT JSON');
   await assert.rejects(query('BAD'), /422: no such column/);
+});
+
+test('the six-card scan and previously confirmed bursts go to bot details, outside click and revenue totals', async () => {
+  const day = '2026-12-21';
+  const cards = ['11', '18', '21', '33', '44', '59'].map((second, index) => ({
+    name: 'click', timestamp: day + ' 01:23:' + second, visitor: 'aaaabbbb', value: 'park-' + index,
+    path: 'populair', key: index === 0 ? 'topparken' : 'landal',
+  }));
+  const rows = [...cards, { ...cards[0], visitor: 'ccccdddd' }, { ...cards[0], visitor: 'eeeeffff' }];
+  const previous = new Set(['ccccdddd']);
+  const query = async sql => {
+    if (sql.includes('AS priced')) {
+      return ['aaaabbbb', 'ccccdddd', 'eeeeffff'].map(visitor => ({ day, visitor, clicks: 1, priced: 1, euros: 290 }));
+    }
+    if (sql.includes("blob1 = 'click' ORDER BY timestamp")) {
+      return rows;
+    }
+    if (sql.includes('GROUP BY day ORDER BY day')) {
+      assert.match(sql, /NOT \(index1 IN \('aaaabbbb', 'ccccdddd'\)\)/);
+      return [{ day, visitors: 1, clicks: 1, views: 1, parkVisitors: 1, clickers: 1 }];
+    }
+    return [];
+  };
+  const report = await trafficReport(query, { days: 7, previous });
+  assert.equal(report.days[0].suspectedBots, 2);
+  assert.equal(report.clickValue[0].euros, 290);
+  const visitors = await dayReport(async () => rows, day, previous);
+  assert.deepEqual(visitors.map(row => row.suspectedBot), [true, true, false]);
+});
+
+test('legacy test pairs are separated from regular activity without hiding other clicks or storing visitors', async () => {
+  const { previousTests, analyticsTests, excludeTests } = await import('./click-tests.mjs');
+  const timestamp = '2026-11-24 08:55:51';
+  const base = { name: 'click', visitor: 'aaaabbbb', timestamp, key: 'landal', value: '', path: '' };
+  const marked = { ...base, key: 'topparken', value: 'topparken:test', path: 'proef' };
+  const activity = [marked, base, { ...base, timestamp: '2026-11-24 08:55:52' }, { ...base, visitor: 'eeeeffff' },
+    { ...base, path: 'kaartje', value: 'HOT' }, { ...base, name: 'view', path: '/' }];
+  const tests = await previousTests(async () => activity, '2026-11-24T00:00:00.000Z');
+  assert.deepEqual(tests.map(row => row.status), ['local', 'probable']);
+  assert.doesNotMatch(JSON.stringify(tests), /aaaabbbb/);
+  const statement = excludeTests(analyticsTests(activity));
+  assert.match(statement, /index1 = 'aaaabbbb'/);
+  assert.doesNotMatch(statement, /eeeeffff|08:55:52|HOT/);
+  const visitors = await dayReport(async () => activity, '2026-11-24');
+  assert.deepEqual(visitors.map(row => row.steps.length), [3, 1]);
 });

@@ -457,7 +457,7 @@ const tables = computed(() => [
   <div v-else class="flex flex-col gap-6">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
       <p class="max-w-3xl flex-1 text-ink-secondary">
-        Bezoeken worden anoniem en per dag geteld. Korte, gelijktijdige scans over veel verschillende pagina’s staan apart als vermoedelijk botverkeer.
+        Bezoeken worden anoniem en per dag geteld. Snelle paginascans en verdachte klikreeksen staan apart als vermoedelijk botverkeer.
         <span v-if="report.botClassificationAvailable === false">Voor deze periode is de uitsplitsing niet beschikbaar.</span>
       </p>
       <label class="flex items-center gap-2 text-sm">

@@ -121,6 +121,19 @@ try {
         if (result.comparison.length !== 3 || await area.getByRole('table').count() !== 3) {
           throw new Error('incomplete campaign overview');
         }
+        const tests = page.getByRole('region', { name: 'Testklikken', exact: true });
+        await tests.waitFor({ timeout: TIMEOUT_MS });
+        await area.getByText(/op basis van bezoekgedrag/).waitFor({ timeout: TIMEOUT_MS });
+        if (await tests.getByRole('listitem').count() !== result.tests.length) {
+          throw new Error('test click list does not match the selected period');
+        }
+        const tagged = result.tests.find(entry => entry.reference.length > 0);
+        if (tagged !== undefined) {
+          await tests.getByText(tagged.reference, { exact: true }).first().waitFor({ timeout: TIMEOUT_MS });
+        }
+        if (await tests.evaluate(element => element.scrollWidth > element.clientWidth + 1)) {
+          throw new Error('test click list overflows');
+        }
         if (await area.evaluate(element => element.scrollWidth > element.clientWidth + 1)) {
           throw new Error('affiliate comparison overflows');
         }

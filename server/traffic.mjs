@@ -1,7 +1,10 @@
+import { analyticsTests, excludeTests } from './click-tests.mjs';
 // The admin's Bezoekers page: the counts from server/events.mjs, read back from Analytics Engine's SQL API.
 // A visitor is a code that holds for one day, so "visitors" over a period are visitor-days added up.
 // shortcut: counts read rows as written; on days busy enough for Analytics Engine to sample, weigh visitors by
 // _sample_interval as the event counts already are.
+import { ACTION_SQL, behaviorScans, INTERACTIONS } from './click-behavior.mjs';
+import { suspiciousVisitors } from './clicks.mjs';
 import { EVENTS_DATASET } from './events.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +29,34 @@ const UTC_MINUTE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
 const dayOf = (timestamp) => String(timestamp).slice(0, 10);
 const minuteOf = (timestamp) => String(timestamp).slice(0, 16).replace('T', ' ');
 const visitKey = (day, visitor) => `${day}|${visitor}`;
+
+// Apply the same click rules in Bezoekers. Only codes seen in Analytics Engine can be excluded there.
+function scannedVisits(clicks, views, active, previous) {
+  const valid = clicks.filter(row => VISITOR_CODE.test(row.visitor));
+  const rows = valid.map(row => ({
+    visitor: row.visitor, provider: row.key, parkCode: row.value, source: row.path,
+    at: row.timestamp.replace(' ', 'T') + 'Z',
+  }));
+  const blocked = suspiciousVisitors(rows);
+  const candidates = rows.filter(row => active.has(row.visitor) === false && blocked.has(row.visitor) === false);
+  const codes = new Set(candidates.map(row => row.visitor));
+  const evidence = views.filter(row => codes.has(row.visitor)).map(row => ({ ...row, event: 'view' }));
+  const scans = behaviorScans(candidates, Map.groupBy(evidence, row => row.visitor));
+  const excluded = new Map();
+  for (const { visitor, timestamp } of valid) {
+    if (blocked.has(visitor) || scans.has(visitor) || previous.has(visitor)) {
+      excluded.set(visitor, dayOf(timestamp));
+    }
+  }
+  return excluded;
+}
+
+function excludeVisits(excluded) {
+  if (excluded.size === 0) {
+    return '';
+  }
+  return ` AND NOT (index1 IN (${[...excluded.keys()].map(code => `'${code}'`).join(', ')}))`;
+}
 
 /** A burst of internal navigations across many URLs and countries, each the visit's only recorded action. */
 function scanViews(views, singleStepVisits) {
@@ -61,9 +92,9 @@ function excludeScanViews(scans) {
 
 function addScanCounts(daily, scanByDay) {
   const days = new Map(daily.map((row) => [row.day, { ...row, suspectedBots: 0 }]));
-  for (const [day, views] of scanByDay) {
+  for (const [day, count] of scanByDay) {
     const row = days.get(day) ?? { day, visitors: 0, views: 0, clicks: 0, parkVisitors: 0, clickers: 0 };
-    days.set(day, { ...row, suspectedBots: views.length });
+    days.set(day, { ...row, suspectedBots: count });
   }
   return [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
@@ -113,24 +144,35 @@ export async function aiReferralReport(query, now = Date.now()) {
  * @param query runs one SQL statement on Analytics Engine and gives its rows
  * @param days how many days back, today included (UTC)
  */
-export async function trafficReport(query, { days, now = Date.now() }) {
+export async function trafficReport(query, { days, now = Date.now(), previous = new Set() }) {
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
-  const raw = `FROM ${EVENTS_DATASET} WHERE timestamp >= toDateTime('${since} 00:00:00')`;
+  const base = `FROM ${EVENTS_DATASET} WHERE timestamp >= toDateTime('${since} 00:00:00')`;
   const details = (sql) => query(sql).catch(() => null);
+  const clicks = await details(`SELECT timestamp, index1 AS visitor, blob2 AS key, blob3 AS value, blob4 AS path
+      ${base} AND blob1 = 'click' ORDER BY timestamp LIMIT ${MAX_ROWS}`);
+  const tests = analyticsTests(clicks ?? []);
+  const measured = base + excludeTests(tests);
   const [views, visitorDays] = await Promise.all([
-    details(`SELECT timestamp, index1 AS visitor, blob2 AS kind, blob5 AS source, blob4 AS path, blob7 AS country ${raw} AND blob1 = 'view' ORDER BY timestamp LIMIT ${MAX_ROWS}`),
+    details(`SELECT timestamp, index1 AS visitor, blob2 AS kind, blob5 AS source, blob4 AS path, blob7 AS country ${measured} AND blob1 = 'view' ORDER BY timestamp LIMIT ${MAX_ROWS}`),
     details(`SELECT formatDateTime(timestamp, '%Y-%m-%d') AS day, index1 AS visitor,
         countIf(blob1 = 'park' OR (blob1 = 'view' AND blob2 = 'park')) AS parks,
         countIf(blob1 = 'click') AS clicks,
         countIf(blob1 = 'click' AND double1 > 0) AS priced,
         sumIf(double1, blob1 = 'click') AS euros,
+        countIf(blob1 IN (${ACTION_SQL})) AS interactions,
         sum(_sample_interval) AS steps
-      ${raw} GROUP BY day, visitor LIMIT ${MAX_ROWS}`),
+      ${measured} GROUP BY day, visitor LIMIT ${MAX_ROWS}`),
   ]);
-  const canClassify = views !== null && visitorDays !== null && views.length < MAX_ROWS && visitorDays.length < MAX_ROWS;
+  const canClassify = clicks !== null && clicks.length < MAX_ROWS && views !== null && visitorDays !== null && views.length < MAX_ROWS && visitorDays.length < MAX_ROWS;
   const singleStepVisits = new Set((visitorDays ?? []).filter((row) => Number(row.steps) === 1).map(({ day, visitor }) => visitKey(day, visitor)));
   const scans = canClassify ? scanViews(views, singleStepVisits) : [];
-  const scanByDay = Map.groupBy(scans, ({ timestamp }) => dayOf(timestamp));
+  const scanByDay = new Map([...Map.groupBy(scans, ({ timestamp }) => dayOf(timestamp))].map(([day, rows]) => [day, rows.length]));
+  const active = new Set((visitorDays ?? []).filter(row => Number(row.interactions) > 0).map(row => row.visitor));
+  const excluded = canClassify ? scannedVisits(clicks.filter(row => tests.has(row) === false), views, active, previous) : new Map();
+  for (const day of excluded.values()) {
+    scanByDay.set(day, (scanByDay.get(day) ?? 0) + 1);
+  }
+  const raw = measured + excludeVisits(excluded);
   const from = raw + excludeScanViews(scans);
   const [daily, sources, pages, devices, countries, actions, choices] = await Promise.all([
     // Per visitor and day first: did they open a park, did they click through.
@@ -169,7 +211,8 @@ export async function trafficReport(query, { days, now = Date.now() }) {
   const arrivals = arrivalsOf(views ?? []);
   const scanKeys = new Set(scans.map(({ timestamp, visitor }) => visitKey(dayOf(timestamp), visitor)));
   const recordedVisits = numbers(visitorDays ?? [], ['parks', 'clicks', 'priced', 'euros']);
-  const visits = recordedVisits.filter(({ day, visitor }) => scanKeys.has(visitKey(day, visitor)) === false)
+  const cleanVisits = recordedVisits.filter(row => excluded.has(row.visitor) === false);
+  const visits = cleanVisits.filter(({ day, visitor }) => scanKeys.has(visitKey(day, visitor)) === false)
     .map((row) => ({ ...row, ...(arrivals.get(visitKey(row.day, row.visitor)) ?? { source: 'onbekend', kind: 'onbekend' }) }));
   return {
     since,
@@ -183,7 +226,7 @@ export async function trafficReport(query, { days, now = Date.now() }) {
     bySource: conversion(visits, 'source'),
     byLanding: conversion(visits, 'kind'),
     // Per day the clicks that carried a price, and those prices added up: what visitors were about to spend.
-    clickValue: [...Map.groupBy(recordedVisits.filter((row) => row.priced), (row) => row.day)]
+    clickValue: [...Map.groupBy(cleanVisits.filter((row) => row.priced), (row) => row.day)]
       .map(([day, rows]) => ({ day, clicks: rows.reduce((sum, row) => sum + row.priced, 0), euros: rows.reduce((sum, row) => sum + row.euros, 0) }))
       .sort((a, b) => a.day.localeCompare(b.day)),
     days: addScanCounts(numbers(daily, ['visitors', 'views', 'clicks', 'parkVisitors', 'clickers']), scanByDay),
@@ -203,18 +246,22 @@ const MAX_STEPS = 3000;
  * @param day an ISO date (UTC)
  * @returns [{ visitor, device, country, source, steps: [{ at, name, key, value, path, number }] }]
  */
-export async function dayReport(query, day) {
+export async function dayReport(query, day, previous = new Set()) {
   const next = new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
-  const rows = await query(`SELECT timestamp, index1 AS visitor, blob1 AS name, blob2 AS key, blob3 AS value, blob4 AS path, blob5 AS source, blob6 AS device, blob7 AS country, blob8 AS region, blob9 AS browser, double1 AS number, _sample_interval AS weight
+  const events = await query(`SELECT timestamp, index1 AS visitor, blob1 AS name, blob2 AS key, blob3 AS value, blob4 AS path, blob5 AS source, blob6 AS device, blob7 AS country, blob8 AS region, blob9 AS browser, double1 AS number, _sample_interval AS weight
     FROM ${EVENTS_DATASET} WHERE timestamp >= toDateTime('${day} 00:00:00') AND timestamp < toDateTime('${next} 00:00:00')
     ORDER BY timestamp LIMIT ${MAX_STEPS}`);
+  const tests = analyticsTests(events.filter(row => row.name === 'click'));
+  const rows = events.filter(row => tests.has(row) === false);
   const byVisitor = Map.groupBy(rows, (row) => row.visitor);
   const singleStepVisits = new Set([...byVisitor].filter(([, list]) => list.length === 1 && Number(list[0].weight) === 1).map(([visitor]) => visitKey(day, visitor)));
   const scans = rows.length < MAX_STEPS ? scanViews(rows.filter(({ name }) => name === 'view'), singleStepVisits) : [];
   const scanVisitors = new Set(scans.map(({ visitor }) => visitor));
+  const active = new Set(rows.filter(row => INTERACTIONS.has(row.name)).map(row => row.visitor));
+  const excluded = scannedVisits(rows.filter(row => row.name === 'click'), rows.filter(row => row.name === 'view'), active, previous);
   const visitors = [...byVisitor].map(([visitor, list]) => ({
     visitor,
-    suspectedBot: scanVisitors.has(visitor),
+    suspectedBot: scanVisitors.has(visitor) || excluded.has(visitor),
     device: list[0].device,
     country: list[0].country,
     region: list[0].region ?? '',

@@ -1,3 +1,5 @@
+import { behaviorScans } from './click-behavior.mjs';
+import { affiliateReference, isTestReference } from './affiliate.mjs';
 import { shiftDays } from '../shared/weekends.mjs';
 import { countsAsVisit } from './events.mjs';
 
@@ -90,6 +92,9 @@ function registrationStatus(local, report, checkedAt, now) {
   if (now - checkedAt > DAY && checkedAt > 0) {
     return 'stale';
   }
+  if (report?.reconciling === true) {
+    return 'reconciling';
+  }
   if (report === undefined || report.overall === null) {
     return 'unavailable';
   }
@@ -118,15 +123,32 @@ function compare(provider, rows, { sales, days, from, now }) {
   };
 }
 
+const referenceOf = row => affiliateReference(`${row.parkCode ?? ''} ${row.source ?? ''}`);
+const localTest = row => row.tracking === 'test' || isTestReference(referenceOf(row));
+
+function testClicks(rows, { sales, from, to }) {
+  const local = rows.filter(localTest).map(row => ({
+    origin: 'Parkjeweg', at: row.at, provider: row.provider, reference: referenceOf(row), status: 'local',
+  }));
+  const remote = (sales?.tests ?? []).filter(row => row.day >= from && row.day <= to)
+    .map(({ provider, at, reference, status }) => ({ origin: 'TradeTracker', provider, at, reference, status }));
+  return [...local, ...remote].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 // No visitor identifiers leave the server. Input is ordered by timestamp.
 export function clickSummary(rows, unverified, options = {}) {
-  const blocked = suspiciousVisitors(rows);
-  const clean = rows.filter(row => blocked.has(row.visitor) === false);
+  const normal = rows.filter(row => localTest(row) === false);
+  const blocked = suspiciousVisitors(normal);
+  const remaining = normal.filter(row => blocked.has(row.visitor) === false);
+  const scans = behaviorScans(remaining, options.evidence);
+  const clean = remaining.filter(row => scans.has(row.visitor) === false);
   const days = breakdown(clean.map(row => ({ day: clickDay(row.at) })), 'day');
   return {
     from: options.from, to: options.to, days: days.sort((a, b) => a.day.localeCompare(b.day)),
     providers: breakdown(clean, 'provider'), sources: breakdown(clean, 'source'), parks: topParks(clean),
-    total: { clicks: clean.length, visitors: visitors(clean), unverified, suspicious: rows.length - clean.length },
+    total: { clicks: clean.length, visitors: visitors(clean), unverified, suspicious: normal.length - clean.length },
+    filtering: { behavior: remaining.length - clean.length, activityAvailable: options.evidence instanceof Map },
+    tests: testClicks(rows, options),
     comparison: Object.keys(CAMPAIGNS).map(provider => compare(provider, clean, options)),
   };
 }

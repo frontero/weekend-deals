@@ -1,9 +1,10 @@
+import { previousTests } from './click-tests.mjs';
 import { CLICK_PERIODS, clickWindow, countsAsClick } from './clicks.mjs';
 import { groupKey as partyKey, PARTY_FIELDS, partyOf, seriesFor } from '../shared/party.mjs';
 import { cleanSearch, sendNotification, TOPIC_PATTERN } from './alerts.mjs';
 import { geocode } from './geocode.mjs';
 import { adminWindowStart } from '../shared/admin-stats.mjs';
-import { affiliateUrl, providerOfUrl } from './affiliate.mjs';
+import { affiliateReference, affiliateUrl, isTestReference, providerOfUrl } from './affiliate.mjs';
 import { SHOWN_ROUNDS } from '../shared/scan-changes.mjs';
 import { fetchPlaceReviews, MONTHLY_GOOGLE_BUDGET, MONTHLY_REVIEW_BUDGET, REVIEW_COUNTER } from './google.mjs';
 import { WATCH_STATS_KEY } from '../shared/watch.mjs';
@@ -146,11 +147,13 @@ export function createApiHandler(
       const provider = providerOfUrl(url);
       if (!provider) return json({ error: 'Not a provider link' }, 400);
       const text = (name, length) => params.get(name)?.slice(0, length) || null;
-      const destination = affiliateUrl(provider, url, affiliateLinks, `${text('park', 64) ?? ''} ${text('from', 32) ?? ''}`);
+      const reference = affiliateReference(`${text('park', 64) ?? ''} ${text('from', 32) ?? ''}`);
+      const destination = affiliateUrl(provider, url, affiliateLinks, reference);
+      const test = isTestReference(reference);
       if (countsAsClick(request)) {
         await visitorOf(db, request)
           .then((visitor) => {
-            if (recordEvent !== null) {
+            if (recordEvent !== null && test === false) {
               const place = { key: provider, value: text('park', 64) ?? '', path: text('from', 32) ?? '' };
               // What it cost, how far under normal and how many weeks ahead: what makes a visitor click.
               const whole = (name, least, most) => Math.max(least, Math.min(most, Math.round(Number(params.get(name)) || 0)));
@@ -160,7 +163,7 @@ export function createApiHandler(
             }
             return db.saveClick({
               provider,
-              tracking: destination === url ? 'direct' : 'affiliate',
+              tracking: test ? 'test' : destination === url ? 'direct' : 'affiliate',
               parkCode: text('park', 64),
               arrival: ISO_DATE.test(params.get('arrival') ?? '') ? params.get('arrival') : null,
               source: text('from', 32),
@@ -268,7 +271,13 @@ export function createApiHandler(
       const now = Date.now();
       const window = clickWindow(days, now);
       const sales = await db.affiliateSales();
-      const stats = await db.clickStats(window.since, { ...window, days, sales, now });
+      const [stats, olderTests] = await Promise.all([
+        db.clickStats(window.since, { ...window, days, sales, now, queryEvents }),
+        previousTests(queryEvents, window.since).catch(() => null),
+      ]);
+      stats.tests.push(...(olderTests ?? []));
+      stats.tests.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+      stats.filtering.activityAvailable &&= olderTests !== null;
       if (sales === null) {
         return json({ ...stats, sales: null });
       }
@@ -282,7 +291,10 @@ export function createApiHandler(
       const days = Math.min(90, Math.max(1, Number(new URL(request.url).searchParams.get('days')) || 30));
       let report;
       try {
-        report = await trafficReport(queryEvents, { days });
+        const now = Date.now();
+        const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
+        const previous = await db.previousClickScans(since);
+        report = await trafficReport(queryEvents, { days, now, previous });
       } catch (error) {
         // For the admin only: what Analytics Engine said, so a failing query can be put right.
         return json({ configured: true, error: error.message }, 502);
@@ -296,7 +308,7 @@ export function createApiHandler(
       const day = new URL(request.url).searchParams.get('day') ?? '';
       if (!queryEvents || !ISO_DATE.test(day)) return json({ error: 'No such day' }, 400);
       try {
-        const visitors = await dayReport(queryEvents, day);
+        const visitors = await dayReport(queryEvents, day, await db.previousClickScans(day));
         const codes = visitors.flatMap((visitor) => visitor.steps.filter((step) => step.name === 'park' || step.name === 'click').map((step) => step.value));
         return json({ day, visitors, parkNames: await db.parkNames(codes) });
       } catch (error) {

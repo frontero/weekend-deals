@@ -1,3 +1,4 @@
+import { visitEvidence } from './click-behavior.mjs';
 import { clickSummary } from './clicks.mjs';
 import { FEATURE_PARTIES, groupKey, STANDARD_PARTIES } from '../shared/party.mjs';
 import { clampSettings, DEFAULT_SETTINGS } from './settings.mjs';
@@ -1245,6 +1246,12 @@ export async function openDatabase(client, { runMigrations = true } = {}) {
       return rows[0]?.value ?? readSetting('clickSalt');
     },
 
+    // Older scans identified from the full request log can look harmless in sampled Analytics Engine data.
+    async previousClickScans(since) {
+      const rows = await all("SELECT DISTINCT visitor FROM clicks WHERE at >= ? AND tracking = 'burst'", since);
+      return new Set(rows.map(row => row.visitor));
+    },
+
     /** Rows without tracking predate the bot filter. Only corroborated historical clicks are eligible. */
     async clickStats(since, options = {}) {
       const [verified, legacy] = await client.batch([
@@ -1256,7 +1263,9 @@ export async function openDatabase(client, { runMigrations = true } = {}) {
         },
         { sql: 'SELECT COUNT(*) AS n FROM clicks WHERE at >= ? AND tracking IS NULL', args: [since] },
       ], 'read');
-      return clickSummary(plain(verified), Number(legacy.rows[0].n), options);
+      const rows = plain(verified);
+      const evidence = await visitEvidence(rows, options.queryEvents, since);
+      return clickSummary(rows, Number(legacy.rows[0].n), { ...options, evidence });
     },
 
     /** A visitor's remark with their answer to "did you find what you were looking for". */
@@ -1284,7 +1293,7 @@ export async function openDatabase(client, { runMigrations = true } = {}) {
     async popularParks(since, { minimum, limit }) {
       const rows = await all(
         `SELECT park_code AS parkCode, COUNT(DISTINCT visitor) AS clicks FROM clicks
-          WHERE at >= ? AND park_code IS NOT NULL AND visitor IS NOT NULL
+          WHERE at >= ? AND park_code IS NOT NULL AND visitor IS NOT NULL AND (tracking IS NULL OR tracking <> 'test')
           GROUP BY park_code HAVING COUNT(DISTINCT visitor) >= ? ORDER BY clicks DESC LIMIT ?`,
         since,
         minimum,

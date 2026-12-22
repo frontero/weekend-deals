@@ -17,6 +17,7 @@ const ANSWERS = {
     <rejectionReason xsi:nil="true"/><paidOut>false</paidOut>
     <affiliateSitesPaidOut><affiliateSites><item><affiliateSiteID>520731</affiliateSiteID><paidOut>false</paidOut></item></affiliateSites></affiliateSitesPaidOut>
   </item></conversionTransactions>`,
+  getClickTransactions: '<clickTransactions/>',
   getReportCampaign: `<reportCampaign><item><campaign><ID>30138</ID><name>TopParken.nl &amp; co</name></campaign><reportData><overallClickCount>19</overallClickCount><uniqueClickCount>12</uniqueClickCount><leadCount>0</leadCount><saleCount>1</saleCount><totalCommission>14.85</totalCommission></reportData></item>
     <item><campaign><ID>2</ID><name>Stil</name></campaign><reportData><uniqueClickCount>0</uniqueClickCount><leadCount>0</leadCount><saleCount>0</saleCount><totalCommission>0</totalCommission></reportData></item></reportCampaign>`,
 };
@@ -34,12 +35,12 @@ test('reads the bookings and the report of every site, signed in once, and keeps
   let saved;
   const read = await updateAffiliateSales({ saveAffiliateSales: async (state) => (saved = state) }, { customerId: '77', passphrase: 'p<&ss' }, { fetcher: service(calls), now: Date.parse('2026-11-24T10:00:00Z') });
   assert.equal(read, 1);
-  assert.deepEqual(calls.map((entry) => entry.operation), ['authenticate', 'getAffiliateSites', 'getConversionTransactions', 'getReportCampaign']);
+  assert.deepEqual(calls.map((entry) => entry.operation), ['authenticate', 'getAffiliateSites', 'getConversionTransactions', 'getClickTransactions', 'getReportCampaign']);
   assert.match(calls[0].body, /<customerID>77<\/customerID><passphrase>p&lt;&amp;ss<\/passphrase>/);
   assert.equal(calls[0].cookie, undefined);
   assert.ok(calls.slice(1).every((entry) => entry.cookie === 'PHPSESSID=abc123'));
   assert.match(calls[2].body, /<affiliateSiteID>520731<\/affiliateSiteID><options><registrationDateFrom>2026-05-28T10:00:00</);
-  assert.match(calls[3].body, /<dateFrom>2026-11-24<\/dateFrom><dateTo>2026-11-24<\/dateTo>/);
+  assert.match(calls[4].body, /<dateFrom>2026-11-24<\/dateFrom><dateTo>2026-11-24<\/dateTo>/);
   assert.deepEqual(saved.transactions, [
     {
       id: '901',
@@ -108,7 +109,7 @@ test('the 7, 30 and 90 day snapshots reuse activation dates and match by campaig
 });
 
 test('missing website or report does not replace the previous snapshot with zeros', async () => {
-  for (const op of ['getAffiliateSites', 'getReportCampaign']) {
+  for (const op of ['getAffiliateSites', 'getClickTransactions', 'getReportCampaign']) {
     const fetcher = async (url, options) => {
       if (options.headers.SOAPAction.includes(op)) {
         return new Response(envelope(op, ''));
@@ -118,4 +119,55 @@ test('missing website or report does not replace the previous snapshot with zero
     await assert.rejects(updateAffiliateSales({ saveAffiliateSales: () => assert.fail('stored') },
       { customerId: '77', passphrase: 'key' }, { fetcher, now: Date.parse('2026-12-22T11:00:00Z') }), /TradeTracker/);
   }
+});
+
+const testReference = 'topparken-1534-test-pjw-20261222';
+const transaction = (id, reference, status = 'accepted', at = '2026-12-22T12:12:57+01:00') => `<item>
+  <ID>${id}</ID><campaign><ID>30138</ID></campaign><reference>${reference}</reference>
+  <registrationDate>${at}</registrationDate><transactionStatus>${status}</transactionStatus>
+  <refererURL>https://private.example/</refererURL></item>`;
+
+async function withTests(entries, raw) {
+  let snapshot;
+  const fetcher = async (url, options) => {
+    const op = options.headers.SOAPAction.slice(1, -1).split('/').at(-1);
+    if (op === 'getClickTransactions') {
+      return new Response(envelope(op, '<clickTransactions>' + entries.join('') + '</clickTransactions>'));
+    }
+    if (op === 'getReportCampaign') {
+      return new Response(envelope(op, ANSWERS[op].replace('>19<', '>' + raw + '<')));
+    }
+    return service([])(url, options);
+  };
+  await updateAffiliateSales({ saveAffiliateSales: async value => { snapshot = value; } },
+    { customerId: '77', passphrase: 'key' }, { fetcher, now: Date.parse('2026-12-22T13:00:00Z') });
+  return snapshot;
+}
+
+test('the accepted TopParken test is displayed separately, deduplicated and excluded from every click period', async () => {
+  const entry = transaction(1, testReference);
+  const data = await withTests([entry, entry], 1);
+  assert.equal(data.tests.length, 1);
+  assert.equal(data.tests[0].reference, testReference);
+  assert.equal(data.tests[0].status, 'accepted');
+  assert.equal(data.tests[0].provider, 'topparken');
+  for (const days of [7, 30, 90]) {
+    assert.equal(data.periods[days].providers.topparken.overall, 0);
+    assert.equal(data.periods[days].providers.topparken.unique, 0);
+  }
+  assert.doesNotMatch(JSON.stringify(data), /private.example/);
+});
+
+test('mixed reports retain real clicks, never guess unique visitors and handle reporting delays', async () => {
+  const records = [transaction(1, testReference), transaction(2, 'testpark-77-kaartje')];
+  const data = await withTests(records, 2);
+  assert.equal(data.tests.length, 1);
+  assert.equal(data.periods[7].providers.topparken.overall, 1);
+  assert.equal(data.periods[7].providers.topparken.unique, null);
+  const delayed = await withTests(records, 1);
+  assert.equal(delayed.periods[7].providers.topparken.overall, null);
+  assert.equal(delayed.periods[7].providers.topparken.reconciling, true);
+  const rejected = await withTests([transaction(1, testReference, 'rejected'), records[1]], 1);
+  assert.equal(rejected.periods[7].providers.topparken.overall, 1);
+  assert.equal(rejected.tests[0].status, 'rejected');
 });

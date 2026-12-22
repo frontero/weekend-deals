@@ -8,7 +8,7 @@ import StatTile from '../components/StatTile.vue';
 import { columns, countLabel } from '../lib/chart-options.js';
 import { usePalette } from '../lib/palette.js';
 import { count } from '../useRounds.js';
-import { checkedTime, providerComparison } from '../lib/click-comparison.js';
+import { checkedTime, providerComparison, testRegistration } from '../lib/click-comparison.js';
 import { shiftDays } from '../../../shared/weekends.mjs';
 
 // The clicks through to providers: what earns the site its fees. Counted by /api/go.
@@ -49,6 +49,9 @@ async function load() {
 watch(days, load, { immediate: true });
 
 const comparison = computed(() => (stats.value?.comparison ?? []).map(providerComparison));
+const testRows = computed(() => (stats.value?.tests ?? []).map(testRegistration));
+const filtered = computed(() => count(stats.value.filtering.behavior));
+const filterLimited = computed(() => stats.value.filtering.activityAvailable === false);
 const checked = computed(() => sales.value?.checkedAt ? 'TradeTracker gecontroleerd op ' + checkedTime(sales.value.checkedAt) : 'TradeTracker nog niet gecontroleerd');
 const period = computed(() => `${formatShortDate(stats.value.from)} t/m ${formatShortDate(stats.value.to)}`);
 const perDay = computed(() => {
@@ -125,7 +128,7 @@ const salesTiles = computed(() => {
   <div v-else class="flex flex-col gap-6">
     <div class="flex flex-wrap items-center gap-3">
       <p class="max-w-3xl flex-1 text-ink-secondary">
-        Vermoedelijk menselijke klikken naar aanbieders. Bekende bots, beheerbezoeken en automatische voorvertoningen tellen niet mee.
+        Vermoedelijk menselijke klikken naar aanbieders. Bekende bots, beheerbezoeken, voorvertoningen en testklikken zijn uitgesloten.
       </p>
       <label class="flex items-center gap-2 text-sm">
         <span class="text-ink-secondary">Periode</span>
@@ -181,16 +184,48 @@ const salesTiles = computed(() => {
           <p v-if="row.excluded" class="mt-1 text-xs text-ink-secondary">{{ row.excluded }}</p>
         </article>
       </div>
+      <p class="mt-3 text-sm text-ink-secondary">
+        {{ count(stats.total.suspicious) }} verdachte klikken uitgefilterd, waarvan {{ filtered }} op basis van bezoekgedrag.
+      </p>
+      <p v-if="filterLimited" class="mt-2 text-sm text-warning-ink" role="status">
+        Bezoekgegevens van Cloudflare zijn tijdelijk niet beschikbaar. Het filter gebruikt alleen de klikpatronen.
+      </p>
       <details class="mt-3 rounded-xl bg-surface px-4 py-3 text-sm ring-1 ring-line">
         <summary class="cursor-pointer font-medium">Hoe worden klikken gefilterd en vergeleken?</summary>
         <div class="mt-3 grid gap-2 text-ink-secondary">
           <p>Parkjeweg telt elke anonieme bezoekerscode één keer per dag. De code wisselt om middernacht UTC. TradeTracker bepaalt zelf welke klikken uniek zijn.</p>
-          <p>Bij 6 klikken binnen 10 seconden of 12 binnen een minuut sluiten we alle klikken van die dagcode uit, ook bij andere aanbieders. In deze periode zijn dat {{ count(stats.total.suspicious) }} klikken.</p>
+          <p>Bij 6 klikken binnen 10 seconden of 12 binnen een minuut sluiten we alle klikken van die dagcode uit, ook bij andere aanbieders.</p>
+          <p>We controleren ook of iemand binnen een minuut vanuit hetzelfde blok 6 verschillende parken van minstens 2 aanbieders opent, of rond een klik 30 verschillende pagina’s per minuut bekijkt. Geregistreerde acties zoals filteren of sorteren voorkomen uitsluiting op deze twee gronden.</p>
           <p>Van de oudere verzoeken konden we er {{ count(stats.total.unverified) }} niet bevestigen via Cloudflare. Ze blijven buiten de cijfers. De telling is een schatting.</p>
           <p>De grafieken bevatten ook directe klikken. De vergelijking begint per campagne op de activeringsdatum. Parkjeweg telt vanaf het exacte tijdstip, TradeTracker rapporteert per kalenderdag. De tijden zijn Nederlands.</p>
-          <p>Na elke prijsronde halen we TradeTracker op. Bij minstens één affiliateklik van 24 uur of ouder en nul gemelde klikken verschijnt een waarschuwing. Een streepje betekent dat gegevens ontbreken.</p>
+          <p>Na elke prijsronde halen we TradeTracker op. Bij minstens één affiliateklik van 24 uur of ouder en nul gemelde klikken verschijnt een waarschuwing. Een streepje betekent dat een getal ontbreekt of dat we bij een combinatie van tests en gewone klikken het unieke aantal niet betrouwbaar kunnen bepalen.</p>
         </div>
       </details>
+    </section>
+
+    <section aria-labelledby="test-clicks-title" class="min-w-0 rounded-2xl bg-surface p-4 ring-1 ring-line sm:p-5">
+      <h2 id="test-clicks-title" class="text-lg font-semibold">Testklikken</h2>
+      <p class="mt-1 text-sm text-ink-secondary">
+        Tests met <code>test-pjw</code> en oude proefklikken blijven buiten de vergelijking en grafieken.
+        Eén test kan bij meerdere bronnen staan. Een gelijktijdige klik zonder park en bron van dezelfde bezoeker staat apart als vermoedelijke test.
+      </p>
+      <p v-if="testRows.length === 0" class="mt-3 text-sm">Geen testklikken gevonden in deze periode.</p>
+      <ul v-else class="mt-3 divide-y divide-line border-t border-line">
+        <li
+          v-for="test in testRows"
+          :key="test.key"
+          class="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+        >
+          <div class="min-w-0">
+            <p class="font-semibold">{{ test.name }} · {{ test.origin }}</p>
+            <code class="break-all text-xs text-ink-secondary">{{ test.reference }}</code>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <time :datetime="test.at" class="text-ink-secondary">{{ test.when }}</time>
+            <span class="rounded-full bg-plane px-2.5 py-1 text-xs font-semibold">{{ test.label }}</span>
+          </div>
+        </li>
+      </ul>
     </section>
 
     <ChartCard title="Klikken per dag" subtitle="Nederlandse kalenderdagen na filtering" :table="dayChart.table" :empty="periodTotal ? '' : 'Nog geen klikken in deze periode.'">

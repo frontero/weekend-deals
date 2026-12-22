@@ -1,3 +1,4 @@
+import { isTestReference } from './affiliate.mjs';
 import { CAMPAIGNS, CLICK_PERIODS, clickDay, clickWindow } from './clicks.mjs';
 // TradeTracker's own figures for the admin's Klikken page: which clicks became a booking and what they pay. Read from
 // its affiliate web service (SOAP) with the account's customer ID and passphrase (TRADETRACKER_CUSTOMER_ID and
@@ -142,8 +143,65 @@ export function tradeTrackerAccount(env = process.env) {
   return customerId && passphrase ? { customerId, passphrase } : null;
 }
 
+const providerByCampaign = new Map(Object.entries(CAMPAIGNS).map(([provider, campaign]) => [campaign.id, provider]));
+
+// Only retain the details of explicitly tagged tests. The reference report itself may lag for weeks.
+function clickRecord(entry) {
+  const provider = providerByCampaign.get(entry.campaign?.ID);
+  const at = entry.registrationDate;
+  if (provider === undefined) {
+    return null;
+  }
+  if (Number.isFinite(Date.parse(at)) === false || entry.ID === null || entry.ID === undefined) {
+    throw new Error('TradeTracker returned an incomplete click');
+  }
+  const reference = isTestReference(entry.reference) ? entry.reference.slice(0, 100) : null;
+  return { provider, at, day: clickDay(at), reference, status: entry.transactionStatus };
+}
+
+async function networkClicks(session, siteId, now, fetcher) {
+  const from = clickWindow(Math.max(...CLICK_PERIODS), now).since;
+  const to = new Date(now).toISOString();
+  const dates = `<registrationDateFrom>${from}</registrationDateFrom><registrationDateTo>${to}</registrationDateTo>`;
+  const records = new Map();
+  for (let offset = 0; offset < 50000; offset += MOST) {
+    const page = `<limit>${MOST}</limit><offset>${offset}</offset><sort>registrationDate</sort><sortDirection>descending</sortDirection>`;
+    const { answer } = await call('getClickTransactions',
+      `<affiliateSiteID>${escapeXml(siteId)}</affiliateSiteID><options>${dates}${page}</options>`, { session, fetcher });
+    if (answer.clickTransactions !== null && Array.isArray(answer.clickTransactions?.item) === false) {
+      throw new Error('TradeTracker returned no click list');
+    }
+    const rows = items(answer.clickTransactions);
+    for (const entry of rows) {
+      records.set(entry.ID, clickRecord(entry));
+    }
+    if (rows.length < MOST) {
+      return [...records.values()].filter(row => row !== null);
+    }
+  }
+  throw new Error('TradeTracker click list incomplete');
+}
+
+// Never deduct a test from an unrelated real click while the two reports are catching up.
+function commercialCounts(row, records, provider, start, to) {
+  const overall = row === undefined ? 0 : row.overall;
+  const matching = records.filter(r => r.provider === provider && r.day >= start && r.day <= to);
+  const tests = matching.filter(r => r.reference !== null);
+  if (tests.length === 0) {
+    return { start, overall, unique: row?.clicks ?? 0 };
+  }
+  const accepted = matching.filter(r => r.status === 'accepted');
+  const included = overall === matching.length ? matching : accepted;
+  if (overall !== included.length) {
+    return { start, overall: null, unique: null, reconciling: true };
+  }
+  const clean = included.filter(r => r.reference === null).length;
+  // A test and a genuine click can share the same unique visitor. Don't invent a corrected unique count.
+  return { start, overall: clean, unique: clean === 0 ? 0 : null };
+}
+
 // The network reports whole dates. Reuse identical ranges across campaigns and periods.
-async function clickReports(session, siteId, now, fetcher) {
+async function clickReports(session, siteId, now, fetcher, records) {
   const ranges = new Map();
   const periods = {};
   for (const days of CLICK_PERIODS) {
@@ -158,7 +216,7 @@ async function clickReports(session, siteId, now, fetcher) {
         ranges.set(start, await campaignReport(session, siteId, start, to, { fetcher }));
       }
       const row = ranges.get(start).find(entry => entry.id === campaign.id);
-      providers[provider] = { start, overall: row === undefined ? 0 : row.overall, unique: row?.clicks ?? 0 };
+      providers[provider] = commercialCounts(row, records, provider, start, to);
     }
     periods[days] = { from, to, providers };
   }
@@ -174,10 +232,12 @@ export async function updateAffiliateSales(db, account, { fetcher = fetch, now =
   }
   const since = new Date(now - KEPT_DAYS * DAY_MS).toISOString().slice(0, 19);
   const transactions = await conversions(session, site.id, since, { fetcher });
-  const periods = await clickReports(session, site.id, now, fetcher);
+  const records = await networkClicks(session, site.id, now, fetcher);
+  const tests = records.filter(record => record.reference !== null);
+  const periods = await clickReports(session, site.id, now, fetcher, records);
   // Keep the previous 30-day field for dashboards already open during rollout.
   const report = Object.entries(periods[REPORT_DAYS].providers).map(([campaign, row]) => ({ campaign, clicks: row.unique }));
-  await db.saveAffiliateSales({ checkedAt: new Date(now).toISOString(), reportDays: REPORT_DAYS, transactions, report, periods });
+  await db.saveAffiliateSales({ checkedAt: new Date(now).toISOString(), reportDays: REPORT_DAYS, transactions, report, periods, tests });
   return transactions.length;
 }
 

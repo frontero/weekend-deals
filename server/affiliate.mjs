@@ -43,6 +43,11 @@ function tradeTrackerDestination(provider, page) {
   return page.pathname + page.search + page.hash;
 }
 
+export const affiliateReference = (text) => text.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50);
+
+// Reserved, explicit marker. Never infer a test from a park name containing 'test'.
+export const isTestReference = (reference) => /(?:^|-)test-pjw(?:-|$)|^(?:landal|molecaten|topparken)-test-proef$/i.test(reference ?? '');
+
 /**
  * @param templates per provider, the affiliate network's deep link with `{url}` where the encoded provider page goes,
  *   e.g. { "landal": "https://network.example/c/?si=1&li=2&dl={url}" }, or `{path}` for a network that links on the
@@ -60,7 +65,7 @@ export function affiliateUrl(provider, url, templates = {}, reference = '') {
   if (destination === null) {
     return url;
   }
-  const note = reference.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50);
+  const note = affiliateReference(reference);
   return template
     .replaceAll('{url}', encodeURIComponent(url))
     .replaceAll('{path}', encodeURIComponent(destination))
